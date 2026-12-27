@@ -57,9 +57,9 @@ COM_Obj :: struct {
 
 @(private = "file")
 IUnknown_Vtbl :: struct {
-	QueryInterface: proc "system" (this: rawptr, riid: ^win32.GUID, ppv: ^rawptr) -> win32.HRESULT,
-	AddRef:         proc "system" (this: rawptr) -> u32,
-	Release:        proc "system" (this: rawptr) -> u32,
+	QueryInterface: proc "com" (this: rawptr, riid: ^win32.GUID, ppv: ^rawptr) -> win32.HRESULT,
+	AddRef:         proc "com" (this: rawptr) -> u32,
+	Release:        proc "com" (this: rawptr) -> u32,
 }
 
 @(private = "file")
@@ -69,20 +69,20 @@ IShellLinkW_Vtbl :: struct {
 	GetIDList:           rawptr,
 	SetIDList:           rawptr,
 	GetDescription:      rawptr,
-	SetDescription:      proc "system" (this: rawptr, pszName: win32.LPCWSTR) -> win32.HRESULT,
+	SetDescription:      proc "com" (this: rawptr, pszName: win32.LPCWSTR) -> win32.HRESULT,
 	GetWorkingDirectory: rawptr,
-	SetWorkingDirectory: proc "system" (this: rawptr, pszDir: win32.LPCWSTR) -> win32.HRESULT,
+	SetWorkingDirectory: proc "com" (this: rawptr, pszDir: win32.LPCWSTR) -> win32.HRESULT,
 	GetArguments:        rawptr,
-	SetArguments:        proc "system" (this: rawptr, pszArgs: win32.LPCWSTR) -> win32.HRESULT,
+	SetArguments:        proc "com" (this: rawptr, pszArgs: win32.LPCWSTR) -> win32.HRESULT,
 	GetHotkey:           rawptr,
 	SetHotkey:           rawptr,
 	GetShowCmd:          rawptr,
 	SetShowCmd:          rawptr,
 	GetIconLocation:     rawptr,
-	SetIconLocation:     proc "system" (this: rawptr, pszIconPath: win32.LPCWSTR, iIcon: i32) -> win32.HRESULT,
+	SetIconLocation:     proc "com" (this: rawptr, pszIconPath: win32.LPCWSTR, iIcon: i32) -> win32.HRESULT,
 	SetRelativePath:     rawptr,
 	Resolve:             rawptr,
-	SetPath:             proc "system" (this: rawptr, pszFile: win32.LPCWSTR) -> win32.HRESULT,
+	SetPath:             proc "com" (this: rawptr, pszFile: win32.LPCWSTR) -> win32.HRESULT,
 }
 
 @(private = "file")
@@ -91,7 +91,7 @@ IPersistFile_Vtbl :: struct {
 	GetClassID:    rawptr,
 	IsDirty:       rawptr,
 	Load:          rawptr,
-	Save:          proc "system" (this: rawptr, pszFileName: win32.LPCWSTR, fRemember: win32.BOOL) -> win32.HRESULT,
+	Save:          proc "com" (this: rawptr, pszFileName: win32.LPCWSTR, fRemember: win32.BOOL) -> win32.HRESULT,
 	SaveCompleted: rawptr,
 	GetCurFile:    rawptr,
 }
@@ -102,8 +102,8 @@ IPropertyStore_Vtbl :: struct {
 	GetCount:  rawptr,
 	GetAt:     rawptr,
 	GetValue:  rawptr,
-	SetValue:  proc "system" (this: rawptr, key: ^PROPERTYKEY, propvar: ^PROPVARIANT) -> win32.HRESULT,
-	Commit:    proc "system" (this: rawptr) -> win32.HRESULT,
+	SetValue:  proc "com" (this: rawptr, key: ^PROPERTYKEY, propvar: ^PROPVARIANT) -> win32.HRESULT,
+	Commit:    proc "com" (this: rawptr) -> win32.HRESULT,
 }
 
 @(private = "file")

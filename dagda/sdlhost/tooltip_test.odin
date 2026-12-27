@@ -76,7 +76,7 @@ tt_commit :: proc(user_data: rawptr, id: dagda.Object_Id, new_text: string) -> b
 }
 
 @(private = "file")
-tt_host :: proc(a: ^TT_App) -> Host {
+tt_host :: proc(h: ^Host, a: ^TT_App) {
 	a.text = strings.clone("Sales grew")
 	a.edge_text = "Edge"
 	a.editable = {TT_FIELD}
@@ -87,7 +87,7 @@ tt_host :: proc(a: ^TT_App) -> Host {
 	a.menus = {{text = "Format", items = a.items[:]}}
 	a.shortcuts = {{item_id = TT_CMD_BOLD, shortcut = .Bold}, {item_id = TT_CMD_ITALIC, shortcut = .Italic}}
 	a.n_tips = 4
-	h := Host{
+	h^ = Host{
 		app = App{
 			title                 = "Tooltip Test",
 			width                 = 640,
@@ -104,7 +104,6 @@ tt_host :: proc(a: ^TT_App) -> Host {
 		tooltip  = {delay_ms = 500},
 	}
 	h.menu.highlighted = -1
-	return h
 }
 
 @(private = "file")
@@ -159,7 +158,8 @@ tt_key :: proc(h: ^Host, key: sdl.Keycode) -> bool {
 test_tooltip_delay_switch_and_warm_handoff :: proc(t: ^testing.T) {
 	sync.mutex_guard(&sdl_test_mu)
 	a: TT_App
-	h := tt_host(&a)
+	h: Host
+	tt_host(&h, &a)
 	defer tt_destroy(&h, &a)
 	if !testing.expect(t, font_init(&h.font)) { return }
 	if !testing.expect(t, host_rebuild_frame(&h)) { return }
@@ -215,7 +215,8 @@ test_tooltip_delay_switch_and_warm_handoff :: proc(t: ^testing.T) {
 test_tooltip_dismissal_rules :: proc(t: ^testing.T) {
 	sync.mutex_guard(&sdl_test_mu)
 	a: TT_App
-	h := tt_host(&a)
+	h: Host
+	tt_host(&h, &a)
 	defer tt_destroy(&h, &a)
 	if !testing.expect(t, font_init(&h.font)) { return }
 	if !testing.expect(t, host_rebuild_frame(&h)) { return }
@@ -292,7 +293,8 @@ test_tooltip_dismissal_rules :: proc(t: ^testing.T) {
 test_tooltip_keyboard_focus_names_and_bindings :: proc(t: ^testing.T) {
 	sync.mutex_guard(&sdl_test_mu)
 	a: TT_App
-	h := tt_host(&a)
+	h: Host
+	tt_host(&h, &a)
 	defer tt_destroy(&h, &a)
 	if !testing.expect(t, font_init(&h.font)) { return }
 	if !testing.expect(t, host_rebuild_frame(&h)) { return }
@@ -361,7 +363,8 @@ test_tooltip_keyboard_focus_names_and_bindings :: proc(t: ^testing.T) {
 test_tooltip_placement_at_edges :: proc(t: ^testing.T) {
 	sync.mutex_guard(&sdl_test_mu)
 	a: TT_App
-	h := tt_host(&a)
+	h: Host
+	tt_host(&h, &a)
 	defer tt_destroy(&h, &a)
 	if !testing.expect(t, font_init(&h.font)) { return }
 	if !testing.expect(t, host_rebuild_frame(&h)) { return }
@@ -416,7 +419,8 @@ test_tooltip_placement_at_edges :: proc(t: ^testing.T) {
 test_tooltip_keeps_text_focus_selection_and_composition :: proc(t: ^testing.T) {
 	sync.mutex_guard(&sdl_test_mu)
 	a: TT_App
-	h := tt_host(&a)
+	h: Host
+	tt_host(&h, &a)
 	defer tt_destroy(&h, &a)
 	if !testing.expect(t, font_init(&h.font)) { return }
 	if !testing.expect(t, host_rebuild_frame(&h)) { return }
@@ -455,7 +459,8 @@ test_tooltip_keeps_text_focus_selection_and_composition :: proc(t: ^testing.T) {
 test_tooltip_modality_and_rebuild_under_stationary_pointer :: proc(t: ^testing.T) {
 	sync.mutex_guard(&sdl_test_mu)
 	a: TT_App
-	h := tt_host(&a)
+	h: Host
+	tt_host(&h, &a)
 	defer tt_destroy(&h, &a)
 	if !testing.expect(t, font_init(&h.font)) { return }
 	if !testing.expect(t, host_rebuild_frame(&h)) { return }
@@ -529,7 +534,8 @@ test_tooltip_modality_and_rebuild_under_stationary_pointer :: proc(t: ^testing.T
 test_tooltip_wait_and_layout_are_safe_at_extremes :: proc(t: ^testing.T) {
 	sync.mutex_guard(&sdl_test_mu)
 	a: TT_App
-	h := tt_host(&a)
+	h: Host
+	tt_host(&h, &a)
 	defer tt_destroy(&h, &a)
 	if !testing.expect(t, font_init(&h.font)) { return }
 	if !testing.expect(t, host_rebuild_frame(&h)) { return }
@@ -575,7 +581,8 @@ test_tooltip_rendering_two_scales :: proc(t: ^testing.T) {
 	logical: [2]dagda.Rect
 	for scale, si in ([?]i32{1, 2}) {
 		a: TT_App
-		h := tt_host(&a)
+		h: Host
+		tt_host(&h, &a)
 		surface := sdl.CreateSurface(i32(h.viewport.width) * scale, i32(h.viewport.height) * scale, .RGBA8888)
 		if !testing.expect(t, surface != nil) { return }
 		defer sdl.DestroySurface(surface)

@@ -122,7 +122,7 @@ Ct_Theme :: enum {
 }
 
 @(private = "file")
-ct_setup :: proc(t: ^testing.T, a: ^CT_App, theme: Ct_Theme, renderer: ^sdl.Renderer) -> (h: Host, ok: bool) {
+ct_setup :: proc(t: ^testing.T, h: ^Host, a: ^CT_App, theme: Ct_Theme, renderer: ^sdl.Renderer) -> (ok: bool) {
 	a.options = {{info = {id = CT_OPT, role = "size.12"}, text = "12"}, {info = {id = CT_OPT + 1, role = "size.14"}, text = "14"}, {info = {id = CT_OPT + 2, role = "size.18"}, text = "18"}}
 	a.font_opts = {{info = {id = CT_FONT_OPT, role = "font.a"}, text = "Helvetica Neue"}, {info = {id = CT_FONT_OPT + 1, role = "font.b"}, text = "Georgia"}}
 	a.dropdowns = {
@@ -144,7 +144,7 @@ ct_setup :: proc(t: ^testing.T, a: ^CT_App, theme: Ct_Theme, renderer: ^sdl.Rend
 	a.format = {{{id = CT_ALIGN, role = "format.align"}, "Align", true}, {{id = CT_BOLD, role = "format.bold"}, "Bold", true}, {{id = CT_GONE, role = "format.gone"}, "Gone", false}}
 	a.menus = {{text = "Format", items = a.format[:]}}
 	a.submenus = {{item_id = CT_ALIGN, items = a.align[:]}}
-	h = Host{
+	h^ = Host{
 		app = App{
 			title = "Chrome", width = 640, height = 400, user_data = a,
 			canvas = ct_canvas, handle = ct_handle,
@@ -170,9 +170,9 @@ ct_setup :: proc(t: ^testing.T, a: ^CT_App, theme: Ct_Theme, renderer: ^sdl.Rend
 		a.palette = CT_DERIVED
 		h.app.palette = &a.palette
 	}
-	if !testing.expect(t, font_init(&h.font)) { return h, false }
-	if !testing.expect(t, host_rebuild_frame(&h)) { return h, false }
-	return h, true
+	if !testing.expect(t, font_init(&h.font)) { return false }
+	if !testing.expect(t, host_rebuild_frame(h)) { return false }
+	return true
 }
 
 @(private = "file")
@@ -303,7 +303,8 @@ test_chrome_paints_every_control_per_theme :: proc(t: ^testing.T) {
 		if !testing.expect(t, r != nil) { return }
 		defer sdl.DestroyRenderer(r)
 		a: CT_App
-		h, ok := ct_setup(t, &a, theme, r)
+		h: Host
+		ok := ct_setup(t, &h, &a, theme, r)
 		defer ct_destroy(&h)
 		if !ok { return }
 		ch := host_chrome(&h)
@@ -426,7 +427,8 @@ test_chrome_audit_matches_painted_trigger_text :: proc(t: ^testing.T) {
 	if !testing.expect(t, r != nil) { return }
 	defer sdl.DestroyRenderer(r)
 	a: CT_App
-	h, ok := ct_setup(t, &a, .Dark, r)
+	h: Host
+	ok := ct_setup(t, &h, &a, .Dark, r)
 	defer ct_destroy(&h)
 	if !ok { return }
 	testing.expect(t, host_render(&h))

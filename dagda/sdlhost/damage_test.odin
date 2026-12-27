@@ -52,7 +52,7 @@ dm_canvas :: proc(data: rawptr) -> dagda.Canvas {
 }
 
 @(private = "file")
-dm_make_host :: proc(t: ^testing.T, a: ^DM_App, w, ht: c.int, disable := false) -> (h: Host, surf: ^sdl.Surface, ok: bool) {
+dm_make_host :: proc(t: ^testing.T, h: ^Host, a: ^DM_App, w, ht: c.int, disable := false) -> (surf: ^sdl.Surface, ok: bool) {
 	a.field_text = "Hello"
 	a.editable = {1}
 	surf = sdl.CreateSurface(w, ht, .RGBA32)
@@ -83,17 +83,17 @@ dm_make_host :: proc(t: ^testing.T, a: ^DM_App, w, ht: c.int, disable := false) 
 		sdl.DestroySurface(surf)
 		return
 	}
-	host_init_window_resources(&h, true, driven_clock = true, video_driver = "dummy")
+	host_init_window_resources(h, true, driven_clock = true, video_driver = "dummy")
 	h.damage.check_enabled = true
 	h.damage.check_record_only = true
-	appearance_init(&h, true)
-	if !testing.expect(t, host_rebuild_frame(&h)) {
-		host_destroy_window_resources(&h)
+	appearance_init(h, true)
+	if !testing.expect(t, host_rebuild_frame(h)) {
+		host_destroy_window_resources(h)
 		font_destroy(&h.font)
 		sdl.DestroySurface(surf)
 		return
 	}
-	return h, surf, true
+	return surf, true
 }
 
 @(private = "file")
@@ -141,7 +141,8 @@ test_damage_tile_merge_disjoint_and_exact :: proc(t: ^testing.T) {
 test_damage_partial_caret_blink_and_perf_stats :: proc(t: ^testing.T) {
 	sync.mutex_guard(&sdl_test_mu)
 	a: DM_App
-	h, surf, ok := dm_make_host(t, &a, 640, 400)
+	h: Host
+	surf, ok := dm_make_host(t, &h, &a, 640, 400)
 	if !ok { return }
 	defer dm_destroy_host(&h, surf)
 
@@ -187,7 +188,8 @@ test_damage_partial_caret_blink_and_perf_stats :: proc(t: ^testing.T) {
 test_damage_threshold_triggers_full_repaint :: proc(t: ^testing.T) {
 	sync.mutex_guard(&sdl_test_mu)
 	a: DM_App
-	h, surf, ok := dm_make_host(t, &a, 640, 400)
+	h: Host
+	surf, ok := dm_make_host(t, &h, &a, 640, 400)
 	if !ok { return }
 	defer dm_destroy_host(&h, surf)
 
@@ -217,7 +219,8 @@ test_damage_threshold_triggers_full_repaint :: proc(t: ^testing.T) {
 test_damage_check_catches_missed_invalidation :: proc(t: ^testing.T) {
 	sync.mutex_guard(&sdl_test_mu)
 	a: DM_App
-	h, surf, ok := dm_make_host(t, &a, 640, 400)
+	h: Host
+	surf, ok := dm_make_host(t, &h, &a, 640, 400)
 	if !ok { return }
 	defer dm_destroy_host(&h, surf)
 
@@ -251,7 +254,8 @@ test_damage_check_catches_missed_invalidation :: proc(t: ^testing.T) {
 test_damage_full_repaint_on_palette_and_reset :: proc(t: ^testing.T) {
 	sync.mutex_guard(&sdl_test_mu)
 	a: DM_App
-	h, surf, ok := dm_make_host(t, &a, 640, 400)
+	h: Host
+	surf, ok := dm_make_host(t, &h, &a, 640, 400)
 	if !ok { return }
 	defer dm_destroy_host(&h, surf)
 
@@ -296,7 +300,8 @@ test_damage_full_repaint_on_palette_and_reset :: proc(t: ^testing.T) {
 test_damage_opt_out_app_field :: proc(t: ^testing.T) {
 	sync.mutex_guard(&sdl_test_mu)
 	a: DM_App
-	h, surf, ok := dm_make_host(t, &a, 320, 200, disable = true)
+	h: Host
+	surf, ok := dm_make_host(t, &h, &a, 320, 200, disable = true)
 	if !ok { return }
 	defer dm_destroy_host(&h, surf)
 
@@ -313,7 +318,8 @@ test_damage_opt_out_app_field :: proc(t: ^testing.T) {
 test_damage_animated_image_hook_invalidates_only_image_tiles :: proc(t: ^testing.T) {
 	sync.mutex_guard(&sdl_test_mu)
 	a: DM_App
-	h, surf, ok := dm_make_host(t, &a, 640, 400)
+	h: Host
+	surf, ok := dm_make_host(t, &h, &a, 640, 400)
 	if !ok { return }
 	defer dm_destroy_host(&h, surf)
 
@@ -341,7 +347,8 @@ test_damage_animated_image_hook_invalidates_only_image_tiles :: proc(t: ^testing
 test_damage_line_crossing_tile_boundary :: proc(t: ^testing.T) {
 	sync.mutex_guard(&sdl_test_mu)
 	a: DM_App
-	h, surf, ok := dm_make_host(t, &a, 640, 400)
+	h: Host
+	surf, ok := dm_make_host(t, &h, &a, 640, 400)
 	if !ok { return }
 	defer dm_destroy_host(&h, surf)
 
@@ -844,7 +851,8 @@ test_damage_app_opt_out_wins_over_env_zero :: proc(t: ^testing.T) {
 test_damage_software_defaults_to_full_repaint_unless_check :: proc(t: ^testing.T) {
 	sync.mutex_guard(&sdl_test_mu)
 	a: DM_App
-	h, surf, ok := dm_make_host(t, &a, 640, 400)
+	h: Host
+	surf, ok := dm_make_host(t, &h, &a, 640, 400)
 	if !ok { return }
 	defer dm_destroy_host(&h, surf)
 

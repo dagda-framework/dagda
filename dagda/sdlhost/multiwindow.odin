@@ -98,6 +98,7 @@ Window_Session :: struct {
 	video_driver:     string,
 	high_dpi:         bool,
 	srv:              driver.Server,
+	driver_waker:     driver.Waker, // wakes the loop for the driver sockets; see driver.Waker
 	// Set by multi_window_resolve immediately before a window-scoped host op runs.
 	routed_slot:      ^Window_Slot,
 	view_source:      driver.View_Source,
@@ -907,8 +908,8 @@ multi_tick_windows :: proc(session: ^Window_Session, ticks: u64, anim_dt_ms: f32
 			session.exit_code = 1
 			session.running = false
 		}
-		if session.running && !slot.closing && h.needs_redraw {
-			_ = host_present(h)
+		if session.running && !slot.closing && (h.needs_redraw || h.present_pace.pending) {
+			present_pace_present(h)
 		}
 
 		callback_host = prev_cb
@@ -1499,6 +1500,11 @@ run_multi :: proc(app: Multi_App, opts: Run_Options = {}) -> int {
 			}
 		}
 		defer driver.server_stop(&session.srv)
+		if session.srv.active {
+			_ = driver.waker_start(&session.driver_waker, host_wake)
+		}
+		// Declared after server_stop, so it runs first, while the sockets are open.
+		defer driver.waker_stop(&session.driver_waker)
 	}
 
 	script.srv = &session.srv
@@ -1583,7 +1589,7 @@ run_multi :: proc(app: Multi_App, opts: Run_Options = {}) -> int {
 		defer temp_pass_end(&pass)
 		wait_ms: c.int = session.single_instance.active ? 16 : HOST_IDLE_WAIT_MS
 		when DRIVER_ENABLED {
-			if session.srv.active || control_stdin_on {
+			if control_stdin_on || (session.srv.active && !session.driver_waker.active) {
 				wait_ms = 16
 			}
 		}
@@ -1614,11 +1620,17 @@ run_multi :: proc(app: Multi_App, opts: Run_Options = {}) -> int {
 			if slot.host.notifications.active && wait_ms > HOST_NOTIFY_WAIT_MS {
 				wait_ms = HOST_NOTIFY_WAIT_MS
 			}
+			wait_ms = present_pace_wait_ms(&slot.host, wait_ms)
 			if !slot.host.clock.driven {
 				wait_ms = appearance_wait_ms(&slot.host, now, session.video_driver, image_anim_wait_ms(&slot.host, now, host_clock_wait_ms(&slot.host, now, keymap_wait_ms(&slot.host, now, tooltip_wait_ms(&slot.host.tooltip, now, caret_wait_ms(&slot.host.caret_blink, now, wait_ms, slot.host.text_edit.focused))))))
 			}
 		}
 
+		when DRIVER_ENABLED {
+			if session.srv.active && !driver.waker_arm(&session.driver_waker, &session.srv) {
+				wait_ms = min(wait_ms, 16) // nothing wakes the loop for the driver
+			}
+		}
 		ev: sdl.Event
 		if sdl.WaitEventTimeout(&ev, wait_ms) {
 			for {

@@ -98,7 +98,7 @@ target_handle :: proc(user_data: rawptr, id: dagda.Object_Id, action: dagda.Acti
 }
 
 @(private = "file")
-target_setup :: proc(t: ^testing.T, state: ^Target_App) -> (h: Host, ok: bool) {
+target_setup :: proc(t: ^testing.T, h: ^Host, state: ^Target_App) -> (ok: bool) {
 	state.field_text = "notes"
 	state.show_picture = true
 	state.editable = {FIELD_ID}
@@ -137,13 +137,15 @@ target_setup :: proc(t: ^testing.T, state: ^Target_App) -> (h: Host, ok: bool) {
 	h.viewport = {width = 480, height = 300}
 	h.menu.highlighted = -1
 	if !testing.expect(t, font_init(&h.font)) {
-		return {}, false
+		h^ = {}
+		return false
 	}
-	if !testing.expect(t, host_rebuild_frame(&h)) {
+	if !testing.expect(t, host_rebuild_frame(h)) {
 		font_destroy(&h.font)
-		return {}, false
+		h^ = {}
+		return false
 	}
-	return h, true
+	return true
 }
 
 @(private = "file")
@@ -182,7 +184,8 @@ focus_canvas :: proc(t: ^testing.T, h: ^Host) {
 test_context_menu_target_opens_selected_object :: proc(t: ^testing.T) {
 	sync.mutex_guard(&sdl_test_mu)
 	state: Target_App
-	h, ok := target_setup(t, &state)
+	h: Host
+	ok := target_setup(t, &h, &state)
 	if !ok { return }
 	defer target_teardown(&h)
 
@@ -253,7 +256,8 @@ test_context_menu_target_opens_selected_object :: proc(t: ^testing.T) {
 test_context_menu_target_focus_keeps_its_own_menu :: proc(t: ^testing.T) {
 	sync.mutex_guard(&sdl_test_mu)
 	state: Target_App
-	h, ok := target_setup(t, &state)
+	h: Host
+	ok := target_setup(t, &h, &state)
 	if !ok { return }
 	defer target_teardown(&h)
 	state.selected, state.has_selection = PICTURE_ID, true
@@ -312,7 +316,8 @@ test_context_menu_target_focus_keeps_its_own_menu :: proc(t: ^testing.T) {
 test_context_menu_target_missing_removed_and_opt_out :: proc(t: ^testing.T) {
 	sync.mutex_guard(&sdl_test_mu)
 	state: Target_App
-	h, ok := target_setup(t, &state)
+	h: Host
+	ok := target_setup(t, &h, &state)
 	if !ok { return }
 	defer target_teardown(&h)
 	focus_canvas(t, &h)

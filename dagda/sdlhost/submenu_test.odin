@@ -67,7 +67,7 @@ sm_commit :: proc(user_data: rawptr, id: dagda.Object_Id, text: string) -> bool 
 }
 
 @(private = "file")
-sm_setup :: proc(t: ^testing.T, a: ^SM_App, renderer: ^sdl.Renderer = nil, viewport := dagda.Size{640, 400}) -> (h: Host, ok: bool) {
+sm_setup :: proc(t: ^testing.T, h: ^Host, a: ^SM_App, renderer: ^sdl.Renderer = nil, viewport := dagda.Size{640, 400}) -> (ok: bool) {
 	a.text = "abcd"
 	a.editable = {SM_FIELD}
 	// Positional declarations, as written before submenus existed.
@@ -120,12 +120,14 @@ sm_setup :: proc(t: ^testing.T, a: ^SM_App, renderer: ^sdl.Renderer = nil, viewp
 	h.renderer = renderer
 	h.menu.highlighted = -1
 	if !testing.expect(t, font_init(&h.font)) {
-		return {}, false
+		h^ = {}
+		return false
 	}
-	if !testing.expect(t, host_rebuild_frame(&h)) {
-		return {}, false
+	if !testing.expect(t, host_rebuild_frame(h)) {
+		h^ = {}
+		return false
 	}
-	return h, true
+	return true
 }
 
 @(private = "file")
@@ -206,7 +208,8 @@ sm_open :: proc(h: ^Host, id: dagda.Object_Id) -> bool {
 test_submenu_keyboard_chain_three_levels :: proc(t: ^testing.T) {
 	sync.mutex_guard(&sdl_test_mu)
 	a: SM_App
-	h, ok := sm_setup(t, &a)
+	h: Host
+	ok := sm_setup(t, &h, &a)
 	if !ok { return }
 	defer sm_destroy(&h, &a)
 
@@ -275,7 +278,8 @@ test_submenu_keyboard_chain_three_levels :: proc(t: ^testing.T) {
 test_submenu_pointer_hover_click_and_activation :: proc(t: ^testing.T) {
 	sync.mutex_guard(&sdl_test_mu)
 	a: SM_App
-	h, ok := sm_setup(t, &a)
+	h: Host
+	ok := sm_setup(t, &h, &a)
 	if !ok { return }
 	defer sm_destroy(&h, &a)
 
@@ -334,7 +338,8 @@ test_submenu_pointer_hover_click_and_activation :: proc(t: ^testing.T) {
 test_submenu_inspect_shape_and_driver_invoke :: proc(t: ^testing.T) {
 	sync.mutex_guard(&sdl_test_mu)
 	a: SM_App
-	h, ok := sm_setup(t, &a)
+	h: Host
+	ok := sm_setup(t, &h, &a)
 	if !ok { return }
 	defer sm_destroy(&h, &a)
 
@@ -396,7 +401,8 @@ test_submenu_inspect_shape_and_driver_invoke :: proc(t: ^testing.T) {
 test_submenu_rebuild_reconciles_by_id :: proc(t: ^testing.T) {
 	sync.mutex_guard(&sdl_test_mu)
 	a: SM_App
-	h, ok := sm_setup(t, &a)
+	h: Host
+	ok := sm_setup(t, &h, &a)
 	if !ok { return }
 	defer sm_destroy(&h, &a)
 
@@ -467,7 +473,8 @@ test_submenu_rebuild_reconciles_by_id :: proc(t: ^testing.T) {
 test_submenu_cycles_sharing_and_depth_limit :: proc(t: ^testing.T) {
 	sync.mutex_guard(&sdl_test_mu)
 	a: SM_App
-	h, ok := sm_setup(t, &a)
+	h: Host
+	ok := sm_setup(t, &h, &a)
 	if !ok { return }
 	defer sm_destroy(&h, &a)
 
@@ -545,7 +552,8 @@ sm_listed :: proc(h: ^Host, id: dagda.Object_Id) -> (listed: bool, activatable: 
 test_submenu_wide_discovery_matches_local :: proc(t: ^testing.T) {
 	sync.mutex_guard(&sdl_test_mu)
 	a: SM_App
-	h, ok := sm_setup(t, &a)
+	h: Host
+	ok := sm_setup(t, &h, &a)
 	if !ok { return }
 	defer sm_destroy(&h, &a)
 
@@ -612,7 +620,8 @@ test_submenu_wide_discovery_matches_local :: proc(t: ^testing.T) {
 test_submenu_expands_at_minimum_level :: proc(t: ^testing.T) {
 	sync.mutex_guard(&sdl_test_mu)
 	a: SM_App
-	h, ok := sm_setup(t, &a)
+	h: Host
+	ok := sm_setup(t, &h, &a)
 	if !ok { return }
 	defer sm_destroy(&h, &a)
 
@@ -683,7 +692,8 @@ test_submenu_expands_at_minimum_level :: proc(t: ^testing.T) {
 test_submenu_shortcuts_focus_and_ime :: proc(t: ^testing.T) {
 	sync.mutex_guard(&sdl_test_mu)
 	a: SM_App
-	h, ok := sm_setup(t, &a)
+	h: Host
+	ok := sm_setup(t, &h, &a)
 	if !ok { return }
 	defer sm_destroy(&h, &a)
 	primary := primary_modifier()
@@ -758,7 +768,8 @@ sm_refusing_allocator :: proc(data: rawptr, mode: mem.Allocator_Mode, size, alig
 test_submenu_tree_publishes_whole_or_nothing :: proc(t: ^testing.T) {
 	sync.mutex_guard(&sdl_test_mu)
 	a: SM_App
-	h, ok := sm_setup(t, &a)
+	h: Host
+	ok := sm_setup(t, &h, &a)
 	if !ok { return }
 	defer sm_destroy(&h, &a)
 
@@ -830,7 +841,8 @@ test_submenu_pixels_two_scales_and_edge_flip :: proc(t: ^testing.T) {
 		if !testing.expect(t, renderer != nil) { return }
 		defer sdl.DestroyRenderer(renderer)
 		a: SM_App
-		h, ok := sm_setup(t, &a, renderer)
+		h: Host
+		ok := sm_setup(t, &h, &a, renderer)
 		if !ok { return }
 		defer sm_destroy(&h, &a)
 		f := f32(scale)
@@ -864,7 +876,8 @@ test_submenu_pixels_two_scales_and_edge_flip :: proc(t: ^testing.T) {
 	// Near the right edge a submenu opens on the left of its parent.
 	{
 		a: SM_App
-		h, ok := sm_setup(t, &a, nil, {360, 300})
+		h: Host
+		ok := sm_setup(t, &h, &a, nil, {360, 300})
 		if !ok { return }
 		defer sm_destroy(&h, &a)
 		menu_open_bar(&h, 1, true)
@@ -880,7 +893,8 @@ test_submenu_pixels_two_scales_and_edge_flip :: proc(t: ^testing.T) {
 test_submenu_index_sparse_dynamic_duplicates_and_zero_id :: proc(t: ^testing.T) {
 	sync.mutex_guard(&sdl_test_mu)
 	a: SM_App
-	h, ok := sm_setup(t, &a)
+	h: Host
+	ok := sm_setup(t, &h, &a)
 	if !ok { return }
 	defer sm_destroy(&h, &a)
 
@@ -967,7 +981,8 @@ test_submenu_index_sparse_dynamic_duplicates_and_zero_id :: proc(t: ^testing.T) 
 test_submenu_index_oom_fallback_and_cleanup :: proc(t: ^testing.T) {
 	sync.mutex_guard(&sdl_test_mu)
 	a: SM_App
-	h, ok := sm_setup(t, &a)
+	h: Host
+	ok := sm_setup(t, &h, &a)
 	if !ok { return }
 	defer sm_destroy(&h, &a)
 
@@ -1004,7 +1019,8 @@ test_submenu_index_oom_fallback_and_cleanup :: proc(t: ^testing.T) {
 test_submenu_index_shadowed_high_id_and_reordering :: proc(t: ^testing.T) {
 	sync.mutex_guard(&sdl_test_mu)
 	a: SM_App
-	h, ok := sm_setup(t, &a)
+	h: Host
+	ok := sm_setup(t, &h, &a)
 	if !ok { return }
 	defer sm_destroy(&h, &a)
 
@@ -1089,7 +1105,8 @@ test_driver_frame_shares_every_frame_table :: proc(t: ^testing.T) {
 		"focus_scopes", "tab_order", "wrap_text_targets", "text_families", "scroll_containers", "button_styles",
 	}
 	a: SM_App
-	h, ok := sm_setup(t, &a)
+	h: Host
+	ok := sm_setup(t, &h, &a)
 	if !ok { return }
 	defer sm_destroy(&h, &a)
 	testing.expect(t, host_rebuild_frame(&h))

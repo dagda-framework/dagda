@@ -4,6 +4,128 @@ Changes between releases that can stop an existing app from compiling or
 change what it receives. Each section says what changed, how to fix your
 code and how to check the fix.
 
+## v0.30.0: driver replies no longer wait for a frame
+
+- **What changed:** with vsync on, the host holds back a present that
+  comes less than one refresh interval after the last one, and keeps
+  answering events and driver requests until the interval is up. The
+  frame is drawn at once, so `inspect`, `tree` and `window-info` report
+  the new state straight after an `invoke`, but the reply to a read can
+  now arrive before that frame is presented. An idle app also answers
+  its driver socket at once instead of on a 16 ms poll (POSIX; Windows
+  still polls).
+- **Fix:** a test that counts presents (an `on_present` callback, or a
+  screenshot of the window) after a driver read must wait for the present
+  itself, for example by polling its count with a timeout, instead of
+  treating the read's reply as proof that the frame was presented.
+- **Check:** run the test several times; it passes without depending on
+  how quickly the reply comes back.
+
+## v0.29.0: Odin dev-2026-12a
+
+- **What changed:**
+  - `dagda.lock` pins Odin `dev-2026-12a` (reported as
+    `dev-2026-12-nightly:0cb00f8`), and `scripts/odin.sh` and
+    `scripts/odin.ps1` run `.tools/odin-dev-2026-12a`. The release has a
+    new `odin` calling convention, so objects and libraries built with
+    `dev-2026-12` do not link with code built by the new compiler.
+  - Returning a struct by value copies it. The new compiler warns when a
+    proc returns a struct that holds a pointer into itself, such as an
+    `sdlhost.Host` after `host_rebuild_frame`: the copy still points into
+    the returned-from stack frame. Dagda's own test helpers now
+    initialise a `^Host` in place.
+  - Dagda's Windows COM objects (UI Automation providers, toasts, the
+    spell checker, shortcuts) declare their methods `proc "com"`, as the
+    release requires. Every one returns `HRESULT` or `ULONG`, so the
+    calls behave as before.
+- **Fix:** run `bash scripts/setup-odin.sh` (`scripts/setup-odin.ps1` on
+  Windows) in your Dagda checkout and rebuild your app with
+  `./scripts/odin.sh`, discarding any objects or static libraries built
+  by the old compiler. If the compiler warns `It is unsafe to return 'x'
+  from a procedure`, initialise `x` through a pointer parameter instead
+  of returning it. An Odin implementation of a COM interface declares
+  its methods `proc "com"`. Also check the release's other breaking
+  changes against your code: casting a constant `bit_set` to a number,
+  `cast` applied to a one-argument `#load`, `png.save` and Deflate's new
+  parameters before `allocator`, and `vendor:kb_text_shape`.
+- **Check:** `./scripts/odin.sh version` prints
+  `dev-2026-12-nightly:0cb00f8`, and your app builds with no
+  `It is unsafe to return` or `may keep a reference to the stack memory`
+  warnings.
+
+## v0.29.0: the app hears KeyTip level changes
+
+- **What changed:**
+  - `sdlhost.App` gains `on_key_tip_level` (appended last). Set, it is
+    called on the host thread with a `Key_Tip_Level_Event` (`from`, `to`,
+    `reason`) each time the shown KeyTip level changes: KeyTip mode
+    starting, a tip with `opens` opening a level, `Escape` or `Backspace`
+    stepping back, and every way KeyTip mode ends (a tip without `opens`,
+    `Escape` at level 0, another `Alt` tap, a click, focus loss, the
+    command palette). `KEY_TIP_LEVEL_NONE` (-1) stands for KeyTip mode off.
+    Returning true rebuilds.
+  - `sdlhost.key_tip_level()` reports the shown level from a builder,
+    handler or callback.
+  - With the callback set, `hint-type --step back` and `--step cancel`
+    rebuild inside the op when it asks, so the reply and the next command
+    see the frame it leaves.
+  - `examples/keytip-levels` closes its Shapes list when the list's level
+    is left. Its status label reads `shapes closed by escape` or
+    `shapes closed by leaving` after that.
+- **Fix:** nothing. An app without the callback behaves as in v0.28.0.
+  An app that drew something for a level (a collapsed group's list) and
+  closed it from its own key handling can close it in `on_key_tip_level`
+  instead, when `ev.from` is that level.
+- **Check:** `python3 examples/keytip-levels/tests/e2e_keytip_levels.py`
+  passes: the Shapes list leaves the frame on `Escape`, a click, another
+  `Alt` and `hint-type --step back|cancel`.
+
+## v0.29.0: typing with no field focused
+
+- **What changed:**
+  - `sdlhost.App` gains `on_unfocused_text` (appended last), with the new
+    types `Unfocused_Text` and `Unfocused_Text_Handler`. An app that sets it
+    hears text typed while no field has text focus. If it focuses a field
+    in response, that field gets the text as typing, or the input method
+    composition continues there ([type-to-edit.md](type-to-edit.md)).
+  - An app that sets it keeps native text input on while nothing is
+    focused, so an input method that is switched on takes letters typed
+    with nothing focused. Apps that leave it nil behave as before.
+  - A field that takes focus while native text input is already on no
+    longer restarts it.
+- **Fix:** nothing. To start editing a selected cell or shape from the
+  first typed character, set `on_unfocused_text`.
+- **Check:** `SDL_VIDEODRIVER=dummy python3
+  examples/grid-inspector/tests/e2e_grid_inspector.py` passes: typing with
+  the grid focused edits the active cell.
+
+## v0.29.0: the Dagda installer is the Windows default
+
+- **What changed:**
+  - `dagda-package.py windows` builds `setup.exe` with the Dagda installer
+    unless told otherwise: `--installer` defaults to `dagda`, not `inno`.
+    The file name, install folder, registry entries and Start menu entry
+    are the same. Inno Setup is no longer needed to package.
+  - `--installer inno` still works and prints one deprecation line on
+    stderr. It is removed in the next release, with `--iscc` and the Inno
+    meaning of `--require-installer`.
+  - `--iscc` without `--installer inno` is ignored, with a note on stderr.
+    `--require-installer` does nothing for the Dagda installer, which is
+    either built or fails the packaging run.
+  - `scripts/dagda_package/windows.package()` defaults to
+    `installer_kind="dagda"`.
+- **Fix:** nothing, unless your release depends on Inno Setup. Your
+  users' Inno installs are taken over by the next update or by running the
+  new `setup.exe` ([installer.md](installer.md#taking-over-an-inno-setup-install)).
+  If a script runs the installer, `/VERYSILENT`, `/SUPPRESSMSGBOXES`,
+  `/NORESTART`, `/DIR=` and `/LOG=` still work; an Inno `/TASKS=`,
+  `/COMPONENTS=` or other flag is refused with exit code 5. To keep Inno
+  for one more release, add `--installer inno`.
+- **Check:** packaging prints `wrote ...-setup.exe (N bytes compressed)`
+  and no `ISCC` line, and `dist\staging\uninstall.exe` exists. After
+  installing, Apps & features lists the app once and its folder holds
+  `uninstall.exe`, not `unins000.exe`.
+
 ## v0.28.0: missing inline images and alt text
 
 - **What changed:**
@@ -511,7 +633,7 @@ still open every face at once.
 
 The Dagda installer (`--installer dagda`) is new and opt-in; Inno Setup
 stays the default and existing packaging commands produce the same output.
-See [docs/packaging.md](packaging.md#the-dagda-installer-opt-in).
+See [docs/installer.md](installer.md).
 
 ## v0.20.0: escape hatches (#173)
 

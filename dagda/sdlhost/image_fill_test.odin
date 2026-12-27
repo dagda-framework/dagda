@@ -672,8 +672,7 @@ image_fill_gpu_destroy :: proc(h: ^Host) {
 // image_fill_gpu_render paints the scene on renderer under a 480 x 320
 // logical viewport and returns the host, which the caller destroys.
 @(private = "file")
-image_fill_gpu_render :: proc(t: ^testing.T, s: ^Image_Fill_Gpu_Scene, renderer: ^sdl.Renderer) -> (Host, bool) {
-	h: Host
+image_fill_gpu_render :: proc(t: ^testing.T, h: ^Host, s: ^Image_Fill_Gpu_Scene, renderer: ^sdl.Renderer) -> bool {
 	h.renderer = renderer
 	h.viewport = {IMAGE_FILL_GPU_W, IMAGE_FILL_GPU_H}
 	h.app = {
@@ -686,13 +685,13 @@ image_fill_gpu_render :: proc(t: ^testing.T, s: ^Image_Fill_Gpu_Scene, renderer:
 		images    = s.sources[:],
 		rotations = s.rotations[:],
 	}
-	if !testing.expect(t, host_rebuild_frame(&h)) {
-		image_fill_gpu_destroy(&h)
-		return h, false
+	if !testing.expect(t, host_rebuild_frame(h)) {
+		image_fill_gpu_destroy(h)
+		return false
 	}
-	host_draw(&h)
+	host_draw(h)
 	testing.expect(t, sdl.FlushRenderer(renderer))
-	return h, true
+	return true
 }
 
 @(private = "file")
@@ -737,7 +736,8 @@ test_image_fill_gpu_parity :: proc(t: ^testing.T) {
 		defer sdl.DestroySurface(surface)
 		sw := sdl.CreateSoftwareRenderer(surface)
 		if !testing.expect(t, sw != nil) { return }
-		h1, ok1 := image_fill_gpu_render(t, &s, sw)
+		h1: Host
+		ok1 := image_fill_gpu_render(t, &h1, &s, sw)
 		if !ok1 { sdl.DestroyRenderer(sw); return }
 		image_fill_gpu_destroy(&h1)
 		sdl.DestroyRenderer(sw)
@@ -759,7 +759,8 @@ test_image_fill_gpu_parity :: proc(t: ^testing.T) {
 		ow, oh: i32
 		testing.expect(t, sdl.GetCurrentRenderOutputSize(gr, &ow, &oh))
 		if !testing.expectf(t, ow == w && oh == h_px, "GPU output %dx%d, want %dx%d", ow, oh, w, h_px) { return }
-		h2, ok2 := image_fill_gpu_render(t, &s, gr)
+		h2: Host
+		ok2 := image_fill_gpu_render(t, &h2, &s, gr)
 		if !ok2 { return }
 		defer image_fill_gpu_destroy(&h2)
 		area := sdl.Rect{0, 0, w, h_px}

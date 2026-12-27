@@ -30,7 +30,7 @@ which `scripts/dagda-package.py` registers in:
 
 - macOS `Info.plist` (`CFBundleURLTypes`)
 - Linux `.desktop` and AppImage (`MimeType=x-scheme-handler/dagda-demo;` and `Exec=… %u`)
-- Windows Inno Setup installer (`Software\Classes\dagda-demo` with `URL Protocol` and `"%1"`)
+- the Windows Dagda installer (`HKCU\Software\Classes\dagda-demo` with `URL Protocol` and `"%1"`; see [docs/installer.md](../../docs/installer.md))
 
 ## Test
 

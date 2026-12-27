@@ -1072,6 +1072,28 @@ App :: struct {
 	// the backing array valid until run returns and refresh entries only from
 	// the host-thread builder.
 	material_regions: []dagda.Material_Region,
+	// Optional host-thread observer of the shown KeyTip level (#325,
+	// docs/keytips.md#telling-the-app-when-the-level-changes). Called once
+	// per change, after the key, click, focus loss or driver command that
+	// made it has been handled (and after the rebuild a tip with opens
+	// makes): KeyTip mode starting, a tip opening a level, Escape or
+	// Backspace stepping back, and every way KeyTip mode ends. Close what
+	// the app drew for the level being left and return true to rebuild.
+	// current_action_origin() is .Driver for changes made by hint-type.
+	// nil leaves KeyTips exactly as before.
+	on_key_tip_level: proc(user_data: rawptr, ev: Key_Tip_Level_Event) -> bool,
+	// Optional opt-in (#305, docs/type-to-edit.md): text typed while no
+	// editable field has text focus, outside a modal, menu, popup, KeyTips
+	// or the command palette, and not from a shortcut, a focused button's
+	// Space or a key a binding or on_key took. Setting it keeps native text
+	// input on with nothing focused, so the first character and an input
+	// method composition arrive. Called on the host thread; to claim the
+	// text, move text focus to a field in the callback (request_text_focus,
+	// request_text_selection, request_focus) and return true: after the
+	// rebuild the host inserts it at that field's caret as typing, or
+	// continues the composition there. Unclaimed text is dropped. The driver
+	// reaches it with {"op":"input","kind":"text"} or "preedit".
+	on_unfocused_text: Unfocused_Text_Handler,
 }
 
 Run_Options :: struct {
@@ -1210,6 +1232,7 @@ Host :: struct {
 	// Ctrl, Alt and Gui keys the host has seen go down and not up (#259),
 	// tracked like the Shift keys above so injected key events count.
 	mods_held:     bit_set[Held_Modifier_Key; u8],
+	unfocused_text: Unfocused_Text_State, // App.on_unfocused_text (#305)
 	clipboard:               Clipboard,
 	mem_clipboard:           Memory_Clipboard,
 	queued_control_cstrs:    [dynamic]cstring,
@@ -1219,6 +1242,7 @@ Host :: struct {
 	reduced_motion_override: Reduced_Motion_Override,
 	system_reduced_motion:   bool,
 	needs_redraw:         bool,
+	present_pace:         Present_Pace,
 	closing:              bool, // set by multi-window close before deferred teardown
 	frame_serial:         u64, // rebuilds so far; tree and capture report it
 	// Driver input (#148): input ops queued, and markers handled (see
@@ -1659,6 +1683,7 @@ host_rebuild_frame :: proc(h: ^Host) -> bool {
 	host_apply_focus_blur(h)
 	label_sel_reconcile(h)
 	host_sync_masked_input(h)
+	host_sync_unfocused_text_input(h)
 	menu_reconcile(h)
 	keytips_reconcile(h)
 	control_popup_reconcile(h)
@@ -1704,6 +1729,13 @@ host_rebuild_frame :: proc(h: ^Host) -> bool {
 	}
 	// Likewise a popover whose anchor left view owes one .Dismiss (#346).
 	if popover_flush_hidden(h) {
+		return host_rebuild_frame(h)
+	}
+	// A KeyTip level change made by this rebuild (a tip that opened a level,
+	// or reconcile leaving KeyTip mode) reaches App.on_key_tip_level (#325).
+	// The app's rebuild cannot owe another unless its builder changes the
+	// level again, which only a reconcile leave does, and that happens once.
+	if keytips_flush_level_events(h) {
 		return host_rebuild_frame(h)
 	}
 	return true
@@ -2292,17 +2324,34 @@ host_save_screenshot :: proc(h: ^Host, path: string) -> bool {
 }
 
 host_render :: proc(h: ^Host, screenshot_path := "") -> bool {
-	draw_start := sdl.GetTicksNS()
+	ok, draw_start := host_render_draw(h, screenshot_path)
+	return host_render_submit(h, draw_start, ok)
+}
+
+// host_render_draw draws the frame into the backbuffer and syncs the window
+// state the frame implies (title bar, materials, IME area) without
+// presenting it; host_render_submit presents it. present_pace_present runs
+// them apart to hold back a present while serving events.
+@(private = "package")
+host_render_draw :: proc(h: ^Host, screenshot_path := "") -> (ok: bool, draw_start: u64) {
+	draw_start = sdl.GetTicksNS()
 	when FRAME_PROBE { if probe.active != .None { probe.draw_start = draw_start } }
 	title_bar_color_sync(h)
 	material_sync(h)
 	host_draw(h)
 	text_edit_update_ime_area(&h.text_edit, h.window, &h.font, h.frame, h.app.text_edit, h.app.editable_text_targets, h.app.multiline_text_targets)
 	edit_trace_frame(h)
-	ok := true
+	ok = true
 	if len(screenshot_path) > 0 {
 		ok = host_save_screenshot(h, screenshot_path)
 	}
+	h.needs_redraw = false
+	return
+}
+
+@(private = "package")
+host_render_submit :: proc(h: ^Host, draw_start: u64, drawn_ok: bool) -> bool {
+	ok := drawn_ok
 	present_start := sdl.GetTicksNS()
 	when FRAME_PROBE {
 		if probe.active != .None {
@@ -2313,6 +2362,9 @@ host_render :: proc(h: ^Host, screenshot_path := "") -> bool {
 	}
 	ok = sdl.RenderPresent(h.renderer) && ok
 	present_end := sdl.GetTicksNS()
+	if h.present_pace.enabled {
+		h.present_pace.last_ns = present_end
+	}
 	perf_finish_present(h, present_start - draw_start, present_end - present_start)
 	when ODIN_TEST {
 		sync.atomic_add(&test_present_count, 1)
@@ -2321,7 +2373,7 @@ host_render :: proc(h: ^Host, screenshot_path := "") -> bool {
 		probe_work.frames += 1
 		if probe.active != .None { probe_finish(h, ok) }
 	}
-	h.needs_redraw = false
+	h.present_pace.pending = false
 	return ok
 }
 
@@ -3655,6 +3707,10 @@ host_dispatch_key_event :: proc(h: ^Host, ev: ^sdl.Event) -> (needs_rebuild: boo
 	dispatch_host = h
 	defer dispatch_host = prev_host
 	defer host_report_composition(h, host_active_composition(h))
+	// Whether this key-down reached the end untaken, so the text it types
+	// may start an edit through App.on_unfocused_text (#305).
+	key_free := false
+	defer host_unfocused_text_note_key(h, ev, key_free)
 	#partial switch ev.type {
 	case .KEY_DOWN:
 		if ev.key.key == sdl.K_LSHIFT {
@@ -3912,6 +3968,7 @@ host_dispatch_key_event :: proc(h: ^Host, ev: ^sdl.Event) -> (needs_rebuild: boo
 		}
 		return
 	}
+	key_free = ev.type == .KEY_DOWN
 	if ev.type == .KEY_DOWN && (h.app.on_key != nil || len(h.frame.scroll_containers) > 0) {
 		key: Key
 		switch ev.key.key {
@@ -3950,8 +4007,11 @@ host_dispatch_key_event :: proc(h: ^Host, ev: ^sdl.Event) -> (needs_rebuild: boo
 			dispatch_focused_button = prev_focused
 			focus_restore_leave(key_scope, needs_rebuild)
 		}
-		if !handled_by_app && scroll_handle_key(h, key, mods) {
+		if handled_by_app {
+			key_free = false
+		} else if scroll_handle_key(h, key, mods) {
 			needs_rebuild = true
+			key_free = false
 		}
 	}
 	return
@@ -4134,6 +4194,11 @@ host_dispatch_text_event :: proc(h: ^Host, ev: ^sdl.Event) -> bool {
 	}
 	if allowed, rebuild := control_popup_text_event(h, ev); !allowed {
 		return !rebuild || host_rebuild_frame(h)
+	}
+	// With no field focused, an app that opted in (#305) hears the text and
+	// may focus a field to take it.
+	if !h.text_edit.focused && h.app.on_unfocused_text != nil {
+		return host_dispatch_unfocused_text(h, ev)
 	}
 	h.text_edit.logical_arrows = h.app.text_caret_movement == .Logical
 	tres := text_edit_handle_event(
@@ -5012,7 +5077,7 @@ host_enable_vsync :: proc(h: ^Host, control_stdin, scripted: bool) {
 	if driver == nil || string(driver) == "dummy" {
 		return
 	}
-	_ = sdl.SetRenderVSync(h.renderer, 1)
+	h.present_pace.enabled = sdl.SetRenderVSync(h.renderer, 1)
 }
 
 // wheel_events_merge reports whether next continues the same scroll as ev:
@@ -5063,6 +5128,26 @@ host_coalesce_queued_wheel_event :: proc(ev: ^sdl.Event, next_ev: ^sdl.Event) ->
 // multi-window close policy). Shared by run and run_multi.
 @(private = "package")
 host_dispatch_window_event_body :: proc(
+	h: ^Host,
+	ev: ^sdl.Event,
+	video_driver: string,
+	next_ev: ^sdl.Event,
+) -> (ok: bool, has_next: bool) {
+	ok, has_next = host_dispatch_window_event_inner(h, ev, video_driver, next_ev)
+	// KeyTip level changes (#325) this event made without a rebuild (Escape
+	// stepping back, a click or focus loss leaving) reach the app here.
+	if ok && keytips_flush_level_events(h) && !h.closing {
+		if h.tray.window_hidden {
+			host_sync_driver_frame(h)
+		} else if !host_rebuild_frame(h) {
+			return false, false
+		}
+	}
+	return
+}
+
+@(private = "file")
+host_dispatch_window_event_inner :: proc(
 	h: ^Host,
 	ev: ^sdl.Event,
 	video_driver: string,
@@ -5231,6 +5316,10 @@ run :: proc(app: App, opts: Run_Options = {}) -> int {
 		return 2
 	}
 	h: Host
+	// Platform hooks keep this host (macOS accessibility and native menus
+	// in globals) until its destroy procs clear them, before run returns.
+	// The rawptr conversion tells the compiler that this escape is intended.
+	run_host := (^Host)(rawptr(&h))
 	h.app = app
 	edit_trace_init(&h.edit_trace)
 	defer edit_trace_destroy(&h.edit_trace)
@@ -5404,6 +5493,9 @@ run :: proc(app: App, opts: Run_Options = {}) -> int {
 	startup_timing_phase(&startup_timing, &startup_timing.first_build_ms)
 
 	srv: driver.Server
+	// Wakes the loop when a driver socket needs it, so the loop need not
+	// poll the sockets every 16 ms.
+	driver_waker: driver.Waker
 	// Registered on every run, like the view ops, so a script's driver steps
 	// can see and answer dialogs (#191) as a socket client can. run_multi
 	// registers the same list (host_register_window_ops + app-scope ops).
@@ -5454,6 +5546,11 @@ run :: proc(app: App, opts: Run_Options = {}) -> int {
 			}
 		}
 		defer driver.server_stop(&srv)
+		if srv.active {
+			_ = driver.waker_start(&driver_waker, host_wake)
+		}
+		// Declared after server_stop, so it runs first, while the sockets are open.
+		defer driver.waker_stop(&driver_waker)
 		registered_socket := ""
 		if len(socket_path) > 0 {
 			registered_socket = host_register_app(&h, socket_path, srv.policy.enabled)
@@ -5540,7 +5637,7 @@ run :: proc(app: App, opts: Run_Options = {}) -> int {
 		wait_ms = c.int(min(idle, 60_000))
 	}
 	when DRIVER_ENABLED {
-		if srv.active || control_stdin_on {
+		if control_stdin_on || (srv.active && !driver_waker.active) {
 			wait_ms = 16
 		}
 	}
@@ -5570,7 +5667,13 @@ run :: proc(app: App, opts: Run_Options = {}) -> int {
 			}
 			eff_wait_ms = scroll_wait_ms(&h, eff_wait_ms)
 		}
+		eff_wait_ms = present_pace_wait_ms(&h, eff_wait_ms)
 		poll_wait_ms := h.clock.driven ? eff_wait_ms : appearance_wait_ms(&h, now, video_driver, image_anim_wait_ms(&h, now, host_clock_wait_ms(&h, now, keymap_wait_ms(&h, now, tooltip_wait_ms(&h.tooltip, now, caret_wait_ms(&h.caret_blink, now, eff_wait_ms, h.text_edit.focused))))))
+		when DRIVER_ENABLED {
+			if srv.active && !driver.waker_arm(&driver_waker, &srv) {
+				poll_wait_ms = min(poll_wait_ms, 16) // nothing wakes the loop for the driver
+			}
+		}
 		if sdl.WaitEventTimeout(&ev, poll_wait_ms) {
 			for {
 				event_to_logical(&ev)
@@ -5589,7 +5692,7 @@ run :: proc(app: App, opts: Run_Options = {}) -> int {
 					continue
 				}
 				if h.tray.wake_event_type != 0 && u32(ev.type) == h.tray.wake_event_type {
-					host_tray_drain_clicks(&h, &running, &exit_code)
+					host_tray_drain_clicks(run_host, &running, &exit_code)
 					if !running || !sdl.PollEvent(&ev) {
 						break
 					}
@@ -5639,7 +5742,7 @@ run :: proc(app: App, opts: Run_Options = {}) -> int {
 					host_handle_close_event(&h, ev.type, &running, &exit_code)
 				} else {
 					next: sdl.Event
-					ev_ok, has_next := host_dispatch_window_event_body(&h, &ev, video_driver, &next)
+					ev_ok, has_next := host_dispatch_window_event_body(run_host, &ev, video_driver, &next)
 					if !ev_ok {
 						exit_code = 1
 						running = false
@@ -5747,6 +5850,10 @@ run :: proc(app: App, opts: Run_Options = {}) -> int {
 				}
 				driver_will_rebuild_on_applied = prev_driver_rebuild
 				dispatch_host = prev_host
+				// A command that left KeyTip mode without a rebuild (#325).
+				if !rebuild_failed && keytips_flush_level_events(&h) && !h.tray.window_hidden && !host_rebuild_frame(&h) {
+					rebuild_failed = true
+				}
 				h.has_focus_restore = false
 				if !rebuild_failed && !host_sync_text_selection(&h) {
 					rebuild_failed = true
@@ -5763,7 +5870,7 @@ run :: proc(app: App, opts: Run_Options = {}) -> int {
 			}
 		}
 		if running && h.tray.active {
-			host_tray_drain_clicks(&h, &running, &exit_code)
+			host_tray_drain_clicks(run_host, &running, &exit_code)
 		}
 		if running && h.quit_requested {
 			running = false
@@ -5822,13 +5929,13 @@ run :: proc(app: App, opts: Run_Options = {}) -> int {
 		}
 		if running && h.a11y.active {
 			a11y_sync(&h)
-			a11y_poll(&h)
+			a11y_poll(run_host)
 			if h.a11y.rebuild_failed {
 				exit_code = 1
 				running = false
 			}
 		}
-		if running && len(h.native_menu.pending) > 0 && !native_menu_poll(&h) {
+		if running && len(h.native_menu.pending) > 0 && !native_menu_poll(run_host) {
 			exit_code = 1
 			running = false
 		}
@@ -5839,8 +5946,8 @@ run :: proc(app: App, opts: Run_Options = {}) -> int {
 		}
 		if running && image_anim_tick(&h, host_clock_now(&h)) { h.needs_redraw = true }
 		if running && tooltip_update(&h, host_clock_now(&h)) { h.needs_redraw = true }
-		if running && h.needs_redraw && !h.tray.window_hidden {
-			_ = host_present(&h)
+		if running && (h.needs_redraw || h.present_pace.pending) && !h.tray.window_hidden {
+			present_pace_present(&h)
 		}
 		when FRAME_PROBE { probe_checkpoint() }
 	}

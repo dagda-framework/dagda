@@ -148,7 +148,7 @@ dd_keep :: proc(user_data: rawptr, hit: Hover_Event) -> bool {
 }
 
 @(private = "file")
-dd_host :: proc(a: ^DD_App) -> Host {
+dd_host :: proc(h: ^Host, a: ^DD_App) {
 	a.body = strings.clone("Sales grew")
 	a.zoom = strings.clone("100%")
 	a.size_text = "12"
@@ -158,7 +158,7 @@ dd_host :: proc(a: ^DD_App) -> Host {
 	for i in 0 ..< DD_LONG_N {
 		a.long_text[i] = fmt.aprintf("Item %d", i)
 	}
-	h := Host{
+	h^ = Host{
 		app = App{
 			title                    = "Dropdown Test",
 			width                    = 640,
@@ -175,7 +175,6 @@ dd_host :: proc(a: ^DD_App) -> Host {
 		viewport = {width = 640, height = 472},
 	}
 	h.menu.highlighted = -1
-	return h
 }
 
 @(private = "file")
@@ -264,18 +263,19 @@ dd_focus_size :: proc(h: ^Host) {
 }
 
 @(private = "file")
-dd_setup :: proc(t: ^testing.T, a: ^DD_App) -> (h: Host, ok: bool) {
-	h = dd_host(a)
-	if !testing.expect(t, font_init(&h.font)) { return h, false }
-	if !testing.expect(t, host_rebuild_frame(&h)) { return h, false }
-	return h, true
+dd_setup :: proc(t: ^testing.T, h: ^Host, a: ^DD_App) -> (ok: bool) {
+	dd_host(h, a)
+	if !testing.expect(t, font_init(&h.font)) { return false }
+	if !testing.expect(t, host_rebuild_frame(h)) { return false }
+	return true
 }
 
 @(test)
 test_dropdown_resolution_and_inspect :: proc(t: ^testing.T) {
 	sync.mutex_guard(&sdl_test_mu)
 	a: DD_App
-	h, ok := dd_setup(t, &a)
+	h: Host
+	ok := dd_setup(t, &h, &a)
 	defer dd_destroy(&h, &a)
 	if !ok { return }
 
@@ -333,7 +333,8 @@ test_dropdown_resolution_and_inspect :: proc(t: ^testing.T) {
 test_dropdown_keyboard_open_choose_cancel_and_focus :: proc(t: ^testing.T) {
 	sync.mutex_guard(&sdl_test_mu)
 	a: DD_App
-	h, ok := dd_setup(t, &a)
+	h: Host
+	ok := dd_setup(t, &h, &a)
 	defer dd_destroy(&h, &a)
 	if !ok { return }
 	dd_focus_size(&h)
@@ -406,7 +407,8 @@ test_dropdown_keyboard_open_choose_cancel_and_focus :: proc(t: ^testing.T) {
 test_dropdown_pointer_choose_outside_click_and_text_focus :: proc(t: ^testing.T) {
 	sync.mutex_guard(&sdl_test_mu)
 	a: DD_App
-	h, ok := dd_setup(t, &a)
+	h: Host
+	ok := dd_setup(t, &h, &a)
 	defer dd_destroy(&h, &a)
 	if !ok { return }
 	a.keep_focus = true
@@ -470,7 +472,8 @@ test_dropdown_pointer_choose_outside_click_and_text_focus :: proc(t: ^testing.T)
 test_dropdown_pointer_open_focuses_control :: proc(t: ^testing.T) {
 	sync.mutex_guard(&sdl_test_mu)
 	a: DD_App
-	h, ok := dd_setup(t, &a)
+	h: Host
+	ok := dd_setup(t, &h, &a)
 	defer dd_destroy(&h, &a)
 	if !ok { return }
 	h.focus = {has_focus = true, focused_id = DD_PLAIN}
@@ -502,7 +505,8 @@ test_dropdown_pointer_open_focuses_control :: proc(t: ^testing.T) {
 test_dropdown_editable_text_revert_and_composition :: proc(t: ^testing.T) {
 	sync.mutex_guard(&sdl_test_mu)
 	a: DD_App
-	h, ok := dd_setup(t, &a)
+	h: Host
+	ok := dd_setup(t, &h, &a)
 	defer dd_destroy(&h, &a)
 	if !ok { return }
 	testing.expect(t, text_edit_focus_id(&h.text_edit, nil, &h.font, h.frame, h.app.text_edit, DD_ZOOM, h.app.editable_text_targets))
@@ -585,7 +589,8 @@ test_dropdown_editable_text_revert_and_composition :: proc(t: ^testing.T) {
 test_dropdown_live_bindings_across_rebuilds :: proc(t: ^testing.T) {
 	sync.mutex_guard(&sdl_test_mu)
 	a: DD_App
-	h, ok := dd_setup(t, &a)
+	h: Host
+	ok := dd_setup(t, &h, &a)
 	defer dd_destroy(&h, &a)
 	if !ok { return }
 	dd_focus_size(&h)
@@ -646,7 +651,8 @@ test_dropdown_live_bindings_across_rebuilds :: proc(t: ^testing.T) {
 test_dropdown_long_list_scrolls :: proc(t: ^testing.T) {
 	sync.mutex_guard(&sdl_test_mu)
 	a: DD_App
-	h, ok := dd_setup(t, &a)
+	h: Host
+	ok := dd_setup(t, &h, &a)
 	defer dd_destroy(&h, &a)
 	if !ok { return }
 	h.focus = {has_focus = true, focused_id = DD_LONG}
@@ -678,7 +684,8 @@ test_dropdown_long_list_scrolls :: proc(t: ^testing.T) {
 test_dropdown_resolution_allocation_failure_is_safe :: proc(t: ^testing.T) {
 	sync.mutex_guard(&sdl_test_mu)
 	a: DD_App
-	h, ok := dd_setup(t, &a)
+	h: Host
+	ok := dd_setup(t, &h, &a)
 	defer dd_destroy(&h, &a)
 	if !ok { return }
 	h.focus = {has_focus = true, focused_id = DD_LONG}
@@ -718,7 +725,8 @@ test_dropdown_rendering_two_scales :: proc(t: ^testing.T) {
 		if !testing.expect(t, r != nil) { return }
 		defer sdl.DestroyRenderer(r)
 		a: DD_App
-		h, ok := dd_setup(t, &a)
+		h: Host
+		ok := dd_setup(t, &h, &a)
 		defer dd_destroy(&h, &a)
 		if !ok { return }
 		h.renderer = r
@@ -748,7 +756,8 @@ test_dropdown_rendering_two_scales :: proc(t: ^testing.T) {
 test_dropdown_and_menu_checks_in_one_driver_frame :: proc(t: ^testing.T) {
 	sync.mutex_guard(&sdl_test_mu)
 	a: DD_App
-	h := dd_host(&a)
+	h: Host
+	dd_host(&h, &a)
 	defer dd_destroy(&h, &a)
 	items := [1]Menu_Item{{info = {id = 900, role = "view.ruler"}, text = "Ruler", enabled = true}}
 	menus := [1]Menu{{text = "View", items = items[:]}}

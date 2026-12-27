@@ -77,7 +77,7 @@ native_test_handle :: proc(user_data: rawptr, id: dagda.Object_Id, action: dagda
 }
 
 @(private = "file")
-native_test_host :: proc(t: ^testing.T, app: ^Native_Test_App) -> (h: Host, ok: bool) {
+native_test_host :: proc(t: ^testing.T, h: ^Host, app: ^Native_Test_App) -> (ok: bool) {
 	app.file_items = {
 		{info = {id = STAMP, role = "cmd.stamp"}, text = "&Stamp", enabled = true},
 		{info = {id = LOCKED, role = "cmd.locked"}, text = "Locked", enabled = false},
@@ -129,13 +129,15 @@ native_test_host :: proc(t: ^testing.T, app: ^Native_Test_App) -> (h: Host, ok: 
 	h.viewport = {width = 480, height = 300}
 	h.menu.highlighted = -1
 	if !testing.expect(t, font_init(&h.font)) {
-		return {}, false
+		h^ = {}
+		return false
 	}
-	if !testing.expect(t, host_rebuild_frame(&h)) {
+	if !testing.expect(t, host_rebuild_frame(h)) {
 		font_destroy(&h.font)
-		return {}, false
+		h^ = {}
+		return false
 	}
-	return h, true
+	return true
 }
 
 @(private = "file")
@@ -208,7 +210,8 @@ native_test_primary :: proc(s: string) -> string {
 test_native_menu_model_mirrors_app_menus :: proc(t: ^testing.T) {
 	sync.mutex_guard(&sdl_test_mu)
 	app: Native_Test_App
-	h, ok := native_test_host(t, &app)
+	h: Host
+	ok := native_test_host(t, &h, &app)
 	if !ok {
 		return
 	}
@@ -277,7 +280,8 @@ Menu "Help" role=Help
 test_native_menu_standard_menus_placement :: proc(t: ^testing.T) {
 	sync.mutex_guard(&sdl_test_mu)
 	app: Native_Test_App
-	h, ok := native_test_host(t, &app)
+	h: Host
+	ok := native_test_host(t, &h, &app)
 	if !ok {
 		return
 	}
@@ -401,7 +405,8 @@ test_native_menu_chord_event :: proc(t: ^testing.T) {
 test_native_menu_selection_reaches_handle :: proc(t: ^testing.T) {
 	sync.mutex_guard(&sdl_test_mu)
 	app: Native_Test_App
-	h, ok := native_test_host(t, &app)
+	h: Host
+	ok := native_test_host(t, &h, &app)
 	if !ok {
 		return
 	}
@@ -458,7 +463,8 @@ test_native_menu_selection_reaches_handle :: proc(t: ^testing.T) {
 test_native_menu_replaces_the_drawn_bar :: proc(t: ^testing.T) {
 	sync.mutex_guard(&sdl_test_mu)
 	app: Native_Test_App
-	h, ok := native_test_host(t, &app)
+	h: Host
+	ok := native_test_host(t, &h, &app)
 	if !ok {
 		return
 	}

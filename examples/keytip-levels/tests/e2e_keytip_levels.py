@@ -8,6 +8,10 @@ Drives examples/keytip-levels through a separate dagda-client process and
   2. Escape steps back one level at a time, then leaves. A click leaves at once.
   3. `hint-type` completes a two-level and a three-level sequence in one call,
      and checks each level against the frame it lands on.
+  4. App.on_key_tip_level (#325): the Shapes list the app draws for its level
+     closes when Escape steps back from it, when a click or another Alt leaves
+     KeyTip mode from it, and when `hint-type --step back|cancel` does, with
+     the reply read from the rebuilt frame.
 """
 
 import json
@@ -199,10 +203,16 @@ def main():
             assert h2["active"] is True and h2["level"] == 3, h2
             assert roles(h2) == {"shapes.rectangle", "shapes.ellipse"}, h2
 
-            # 2. Escape steps back one level at a time, then leaves.
+            assert in_frame("shapes.rectangle")
+
+            # 2. Escape steps back one level at a time, then leaves. Stepping
+            #    back from the list's level tells the app, which closes it.
             app.send("key escape")
             h3 = app.call("hints")
             assert h3["active"] is True and h3["level"] == 2, h3
+            assert roles(h3) == {"insert.picture", "insert.shapes"}, h3
+            assert not in_frame("shapes.rectangle")
+            assert app.element_text("app.status") == "shapes closed by escape"
             app.send("key escape")
             h4 = app.call("hints")
             assert h4["active"] is True and h4["level"] == 0, h4
@@ -224,6 +234,44 @@ def main():
             app.send("click 400 260")
             h5 = app.call("hints")
             assert h5["active"] is False and h5["level"] == 0, h5
+
+            # 4. Leaving KeyTip mode from the list's level closes the list
+            #    too: by a click, and by another Alt.
+            app.send(open_hints)
+            app.send("key n")
+            app.send("key s")
+            app.send("key h")
+            assert app.call("hints")["level"] == 3 and in_frame("shapes.ellipse")
+            app.send("click 400 260")
+            assert app.call("hints")["active"] is False
+            assert not in_frame("shapes.ellipse")
+            assert app.element_text("app.status") == "shapes closed by leaving"
+
+            app.send(open_hints)
+            app.send("key n")
+            app.send("key s")
+            app.send("key h")
+            assert app.call("hints")["level"] == 3 and in_frame("shapes.ellipse")
+            app.send(open_hints)
+            assert app.call("hints")["active"] is False
+            assert not in_frame("shapes.ellipse")
+            assert app.element_text("app.status") == "shapes closed by leaving"
+
+            # The driver's step back and cancel run the same callback, and the
+            # next command already sees the list gone.
+            rb = app.call("hint-type", "--open", "NSH")
+            assert rb["active"] is True and rb["level"] == 3, rb
+            assert in_frame("shapes.rectangle")
+            rb2 = app.call("hint-type", "--step", "back")
+            assert rb2["active"] is True and rb2["level"] == 2, rb2
+            assert not in_frame("shapes.rectangle")
+            assert app.element_text("app.status") == "shapes closed by escape"
+            rb3 = app.call("hint-type", "SH")
+            assert rb3["level"] == 3 and in_frame("shapes.rectangle"), rb3
+            rb4 = app.call("hint-type", "--step", "cancel")
+            assert rb4["active"] is False, rb4
+            assert not in_frame("shapes.rectangle")
+            assert app.element_text("app.status") == "shapes closed by leaving"
 
             # 3. The driver types across levels in one call. Home is shown, so
             #    Picture only exists in the frame N lands on.

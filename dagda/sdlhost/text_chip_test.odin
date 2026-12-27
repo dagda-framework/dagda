@@ -58,8 +58,8 @@ chip_canvas :: proc(data: rawptr) -> dagda.Canvas {
 }
 
 @(private = "file")
-chip_host :: proc(f: ^Chip_Fixture, renderer: ^sdl.Renderer) -> Host {
-	return Host{
+chip_host :: proc(h: ^Host, f: ^Chip_Fixture, renderer: ^sdl.Renderer) {
+	h^ = Host{
 		renderer = renderer,
 		viewport = {560, 160},
 		app = {
@@ -157,7 +157,8 @@ test_text_chip_rounded_corners_padding_and_vertical_centering :: proc(t: ^testin
 		style       = {color = CHIP_INK, background = CHIP_BG, background_radius = 6, background_padding = 5},
 	}
 
-	h := chip_host(&f, renderer)
+	h: Host
+	chip_host(&h, &f, renderer)
 	defer chip_host_destroy(&h)
 	if !testing.expect(t, font_init(&h.font) && host_rebuild_frame(&h)) { return }
 
@@ -292,9 +293,11 @@ test_text_chip_does_not_change_layout_or_hit_testing :: proc(t: ^testing.T) {
 	f_chip.read_spans[0].style.background_radius = 6
 	f_chip.read_spans[0].style.background_padding = 5
 
-	h_plain := chip_host(&f_plain, nil)
+	h_plain: Host
+	chip_host(&h_plain, &f_plain, nil)
 	defer chip_host_destroy(&h_plain)
-	h_chip := chip_host(&f_chip, nil)
+	h_chip: Host
+	chip_host(&h_chip, &f_chip, nil)
 	defer chip_host_destroy(&h_chip)
 	if !testing.expect(t, font_init(&h_plain.font) && host_rebuild_frame(&h_plain)) { return }
 	if !testing.expect(t, font_init(&h_chip.font) && host_rebuild_frame(&h_chip)) { return }
@@ -369,7 +372,8 @@ test_text_chip_wrapped_link_one_shape_per_line :: proc(t: ^testing.T) {
 		style     = {color = CHIP_INK, background = CHIP_BG, background_radius = 6, background_padding = 4},
 	}
 
-	h := chip_host(&f, renderer)
+	h: Host
+	chip_host(&h, &f, renderer)
 	defer chip_host_destroy(&h)
 	if !testing.expect(t, font_init(&h.font) && host_rebuild_frame(&h)) { return }
 	host_draw(&h)
@@ -441,7 +445,8 @@ test_text_chip_bidi_and_mixed_runs_single_shape :: proc(t: ^testing.T) {
 	// font fallback there are multiple runs inside the link.
 	f.read_spans[0] = {start = l_start, end = rtl_start, style = {bold = true}}
 
-	h := chip_host(&f, renderer)
+	h: Host
+	chip_host(&h, &f, renderer)
 	defer chip_host_destroy(&h)
 	if !testing.expect(t, font_init(&h.font) && host_rebuild_frame(&h)) { return }
 	host_draw(&h)
@@ -527,7 +532,8 @@ test_text_chip_clipped_inside_rounded_field :: proc(t: ^testing.T) {
 	}
 	f.field_styles[0] = {id = 2, corner_radius = 24}
 
-	h := chip_host(&f, renderer)
+	h: Host
+	chip_host(&h, &f, renderer)
 	defer chip_host_destroy(&h)
 	if !testing.expect(t, font_init(&h.font) && host_rebuild_frame(&h)) { return }
 	host_draw(&h)

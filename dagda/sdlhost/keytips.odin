@@ -65,6 +65,61 @@ Key_Tip :: struct {
 	opens:  int,
 }
 
+// KEY_TIP_LEVEL_NONE is the level reported while KeyTip mode is off: by
+// key_tip_level, and in Key_Tip_Level_Event.from when KeyTip mode starts and
+// .to when it ends (#325).
+KEY_TIP_LEVEL_NONE :: -1
+
+// Key_Tip_Level_Reason says why the shown KeyTip level changed (#325).
+Key_Tip_Level_Reason :: enum u8 {
+	// KeyTip mode started at level 0: an Alt tap (Ctrl+F2 on macOS) or
+	// hint-type with "open".
+	Entered,
+	// A tip with opens ran and its level is shown.
+	Opened,
+	// Escape or Backspace with nothing typed, or hint-type "step":"back",
+	// returned to the level that opened the one being left.
+	Stepped_Back,
+	// KeyTip mode ended, to = KEY_TIP_LEVEL_NONE: a tip without opens ran,
+	// Escape at level 0, another Alt tap, a click, losing window focus, the
+	// command palette or a blocking popup, field or dialog taking the
+	// keyboard, or hint-type "step":"cancel".
+	Left,
+}
+
+// Key_Tip_Level_Event is one change of the shown KeyTip level, passed to
+// App.on_key_tip_level (#325). from is the level that was shown and to the
+// level shown now; either is KEY_TIP_LEVEL_NONE when KeyTip mode was or is
+// off. Typing or removing a key of a tip does not change the level.
+Key_Tip_Level_Event :: struct {
+	from:   int,
+	to:     int,
+	reason: Key_Tip_Level_Reason,
+}
+
+// key_tip_level reports the KeyTip level shown in the window whose builder,
+// handler or callback is running on this thread: 0 or a level a tip opened,
+// or KEY_TIP_LEVEL_NONE while KeyTip mode is off, outside a callback, or on
+// another thread (#325). A builder can use it to draw what belongs to a
+// level, a collapsed group's list say, only while that level is shown. In
+// the rebuild that follows a tip with opens, it already reports that level.
+key_tip_level :: proc() -> int {
+	h := dispatch_host
+	if h == nil {
+		h = callback_host
+	}
+	if h == nil || !h.keytips.active {
+		return KEY_TIP_LEVEL_NONE
+	}
+	return h.keytips.level
+}
+
+// KEYTIP_LEVEL_EVENTS is how many level changes wait to be delivered at
+// once. A host event or driver command makes at most a few; past this the
+// last one absorbs the rest, so from and the final to stay right.
+@(private = "package")
+KEYTIP_LEVEL_EVENTS :: 2 * KEYTIP_MAX_LEVELS + 4
+
 // Menu_Access_Target selects whether a Menu_Access_Key targets a top-level
 // menu bar entry (by index) or a menu/submenu item (by stable Object_Id).
 // The zero value (.None) leaves a backing-array slot unbound.
@@ -116,6 +171,14 @@ KeyTip_State :: struct {
 	always_show_cached:   bool,
 	platform_override:    KeyTip_Platform_Override,
 	always_show_override: KeyTip_Bool_Override,
+	// Level changes owed to App.on_key_tip_level (#325), in order, with the
+	// origin each happened under. keytips_flush_level_events delivers them.
+	// origin is what a change made now is recorded with: .Driver while a
+	// hint-type op runs, otherwise .Local.
+	level_events:         [KEYTIP_LEVEL_EVENTS]Key_Tip_Level_Event,
+	level_origins:        [KEYTIP_LEVEL_EVENTS]Action_Origin,
+	level_event_len:      int,
+	origin:               Action_Origin,
 }
 
 @(private = "package")
@@ -617,18 +680,21 @@ keytips_enter :: proc(h: ^Host) -> bool {
 	if !keytips_can_open(h) {
 		return false
 	}
+	from := h.keytips.active ? h.keytips.level : KEY_TIP_LEVEL_NONE
 	h.keytips.active = true
 	h.keytips.prefix_len = 0
 	h.keytips.level = 0
 	h.keytips.stack_len = 0
 	h.keytips.bar_focus = menu_bar_visible(h) ? 0 : -1
 	h.needs_redraw = true
+	keytips_note_level(h, from, 0, .Entered)
 	return true
 }
 
 @(private = "package")
 keytips_leave :: proc(h: ^Host) -> bool {
 	was := h.keytips.active
+	from := h.keytips.level
 	h.keytips.active = false
 	h.keytips.prefix_len = 0
 	h.keytips.level = 0
@@ -637,8 +703,64 @@ keytips_leave :: proc(h: ^Host) -> bool {
 	h.keytips.alt_tap_armed = false
 	if was {
 		h.needs_redraw = true
+		keytips_note_level(h, from, KEY_TIP_LEVEL_NONE, .Left)
 	}
 	return was
+}
+
+// keytips_note_level records a change of the shown level for
+// App.on_key_tip_level (#325). Nothing is recorded without one, so an app
+// that does not set it costs nothing.
+@(private = "package")
+keytips_note_level :: proc(h: ^Host, from, to: int, reason: Key_Tip_Level_Reason) {
+	kt := &h.keytips
+	if from == to || h.app.on_key_tip_level == nil {
+		return
+	}
+	origin := kt.origin == .None ? Action_Origin.Local : kt.origin
+	if kt.level_event_len == KEYTIP_LEVEL_EVENTS {
+		last := &kt.level_events[kt.level_event_len - 1]
+		last.to, last.reason = to, reason
+		kt.level_origins[kt.level_event_len - 1] = origin
+		return
+	}
+	kt.level_events[kt.level_event_len] = {from = from, to = to, reason = reason}
+	kt.level_origins[kt.level_event_len] = origin
+	kt.level_event_len += 1
+}
+
+// keytips_flush_level_events delivers the recorded level changes to
+// App.on_key_tip_level, oldest first, on the host thread. It runs after each
+// host event, at the end of each rebuild and in the hint-type op, so the
+// callback never runs inside the key handling, click or rebuild that made
+// the change. Returns whether any call asked for a rebuild.
+@(private = "package")
+keytips_flush_level_events :: proc(h: ^Host) -> (rebuild: bool) {
+	kt := &h.keytips
+	n := kt.level_event_len
+	if n == 0 {
+		return false
+	}
+	// Copied first: a callback's own changes are recorded for the next flush.
+	events := kt.level_events
+	origins := kt.level_origins
+	kt.level_event_len = 0
+	cb := h.app.on_key_tip_level
+	if cb == nil {
+		return false
+	}
+	prev_host := dispatch_host
+	dispatch_host = h
+	defer dispatch_host = prev_host
+	prev := dispatch_action_origin
+	defer dispatch_action_origin = prev
+	for i in 0 ..< n {
+		dispatch_action_origin = origins[i]
+		if cb(h.app.user_data, events[i]) {
+			rebuild = true
+		}
+	}
+	return
 }
 
 @(private = "package")
@@ -680,6 +802,8 @@ keytips_open_level :: proc(h: ^Host, level: int) {
 	if level == kt.level {
 		return
 	}
+	from := kt.level
+	defer keytips_note_level(h, from, level, .Opened)
 	found := false
 	for i in 0 ..< kt.stack_len {
 		if kt.stack[i] == level {
@@ -712,9 +836,11 @@ keytips_step_back :: proc(h: ^Host) {
 	if kt.prefix_len > 0 {
 		kt.prefix_len -= 1
 	} else if kt.stack_len > 0 {
+		from := kt.level
 		kt.stack_len -= 1
 		kt.level = kt.stack[kt.stack_len]
 		kt.bar_focus = kt.level == 0 && menu_bar_visible(h) ? 0 : -1
+		keytips_note_level(h, from, kt.level, .Stepped_Back)
 	} else {
 		_ = keytips_leave(h)
 		return
@@ -1427,6 +1553,10 @@ keytips_validate_sequence :: proc(h: ^Host, keys_str: string, will_open: bool) -
 @(private = "package")
 host_hint_type_op :: proc(ctx: rawptr, frame: dagda.Frame, req: driver.Request) -> (reply: string, applied: bool) {
 	h := (^Host)(ctx)
+	// Level changes this op makes reach App.on_key_tip_level as .Driver (#325).
+	prev_origin := h.keytips.origin
+	h.keytips.origin = .Driver
+	defer h.keytips.origin = prev_origin
 
 	open_req := false
 	has_open := false
@@ -1457,6 +1587,12 @@ host_hint_type_op :: proc(ctx: rawptr, frame: dagda.Frame, req: driver.Request) 
 			_ = menu_close(h)
 		case:
 			return hint_type_error("Malformed_Request", `unknown "step" value (expected "back" or "cancel")`), false
+		}
+		// The app hears the level change and rebuilds here (#325), so the
+		// reply and the next command see the frame it leaves (a list it
+		// drew for the level it closed, say).
+		if keytips_flush_level_events(h) && !host_rebuild_cb(h) {
+			return hint_type_error("Rebuild_Failed", fmt.tprintf("the app could not rebuild after step %q", step_str)), true
 		}
 		return host_hint_type_reply(h, false, true, "", 0, ""), false
 	}
@@ -1497,7 +1633,9 @@ host_hint_type_op :: proc(ctx: rawptr, frame: dagda.Frame, req: driver.Request) 
 	}
 
 	if !has_keys || len(keys_str) == 0 {
-		return host_hint_type_reply(h, false, true, "", 0, ""), false
+		// Opening hints is a level change too (#325); a rebuild the app asks
+		// for runs after the reply.
+		return host_hint_type_reply(h, false, true, "", 0, ""), keytips_flush_level_events(h)
 	}
 
 	invoked := false
@@ -1552,6 +1690,11 @@ host_hint_type_op :: proc(ctx: rawptr, frame: dagda.Frame, req: driver.Request) 
 		}
 	}
 
+	// Without a rebuild to come, level changes are delivered now (#325);
+	// otherwise the rebuild after the reply delivers them.
+	if !needs_rebuild {
+		needs_rebuild = keytips_flush_level_events(h)
+	}
 	return host_hint_type_reply(h, invoked, any_matched, last_kind, last_id, last_action), needs_rebuild
 }
 

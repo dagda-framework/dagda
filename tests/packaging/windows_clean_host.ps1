@@ -29,7 +29,7 @@ param(
   [Parameter(Mandatory = $true)][string]$Upgrade,
   [Parameter(Mandatory = $true)][string]$Client,
   [Parameter(Mandatory = $true)][string]$TestCert,
-  [ValidateSet('inno', 'dagda')][string]$Installer = 'inno'
+  [ValidateSet('dagda', 'inno')][string]$Installer = 'dagda'
 )
 $ErrorActionPreference = 'Stop'
 $repo = (Resolve-Path (Join-Path $PSScriptRoot '..\..')).Path

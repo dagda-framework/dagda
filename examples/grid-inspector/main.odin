@@ -1044,6 +1044,26 @@ on_key :: proc(user_data: rawptr, key: sdlhost.Key, mods: sdlhost.Key_Mods, repe
 	return ok && apply_event(a, ev)
 }
 
+// Typing with the grid focused starts editing the active cell, as in a
+// spreadsheet (#305): the formula bar takes the keyboard with the cell's
+// content replaced, and the host enters the typed character there (or
+// carries an input method composition on into it). Enter commits and moves
+// down, Escape cancels, as for any formula-bar edit.
+on_unfocused_text :: proc(user_data: rawptr, typed: sdlhost.Unfocused_Text) -> bool {
+	a := (^App)(user_data)
+	f := sdlhost.current_focused_button()
+	if f.focused && f.id != GRID {
+		return false // a focused toolbar or panel control: not an edit
+	}
+	if !sdlhost.request_text_focus(FORMULA) {
+		return false
+	}
+	field_set(&a.formula, "")
+	a.formula.editing = true
+	a.status = ""
+	return true
+}
+
 on_pointer :: proc(user_data: rawptr, ev: sdlhost.Pointer_Event) -> bool {
 	a := (^App)(user_data)
 	out, ok := controls.pointer(&a.ui, ev)
@@ -1238,6 +1258,7 @@ main :: proc() {
 		canvas          = canvas,
 		handle          = handle,
 		on_key          = on_key,
+		on_unfocused_text = on_unfocused_text,
 		on_pointer      = on_pointer,
 		on_focus_change = on_focus_change,
 		text_edit       = {on_commit = on_commit},

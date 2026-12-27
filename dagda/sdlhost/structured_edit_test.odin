@@ -165,8 +165,8 @@ st_dispatch_preedit :: proc(t: ^testing.T, h: ^Host, text: cstring, start: i32 =
 }
 
 @(private = "file")
-st_make_host :: proc(t: ^testing.T, s: ^Structured_Test_App, mc: ^Memory_Clipboard) -> Host {
-	h := Host{
+st_make_host :: proc(t: ^testing.T, h: ^Host, s: ^Structured_Test_App, mc: ^Memory_Clipboard) {
+	h^ = Host{
 		app = App{
 			title                  = "Structured Edit Test",
 			width                  = 640,
@@ -183,9 +183,8 @@ st_make_host :: proc(t: ^testing.T, s: ^Structured_Test_App, mc: ^Memory_Clipboa
 		viewport  = {width = 640, height = 480},
 		clipboard = memory_clipboard_interface(mc),
 	}
-	ok := host_rebuild_frame(&h)
+	ok := host_rebuild_frame(h)
 	testing.expect(t, ok)
-	return h
 }
 
 @(test)
@@ -195,7 +194,8 @@ test_structured_edit_tab_opt_in_and_traversal :: proc(t: ^testing.T) {
 	defer st_destroy(&s)
 	mc: Memory_Clipboard
 	defer memory_clipboard_destroy(&mc)
-	h := st_make_host(t, &s, &mc)
+	h: Host
+	st_make_host(t, &h, &s, &mc)
 	defer {
 		text_edit_destroy(&h.text_edit)
 		dagda.frame_destroy(&h.frame)
@@ -293,7 +293,8 @@ test_structured_edit_sources_distinguishable :: proc(t: ^testing.T) {
 	defer st_destroy(&s)
 	mc: Memory_Clipboard
 	defer memory_clipboard_destroy(&mc)
-	h := st_make_host(t, &s, &mc)
+	h: Host
+	st_make_host(t, &h, &s, &mc)
 	defer {
 		text_edit_destroy(&h.text_edit)
 		dagda.frame_destroy(&h.frame)
@@ -387,7 +388,8 @@ test_structured_edit_directional_selection_and_undo :: proc(t: ^testing.T) {
 	defer st_destroy(&s)
 	mc: Memory_Clipboard
 	defer memory_clipboard_destroy(&mc)
-	h := st_make_host(t, &s, &mc)
+	h: Host
+	st_make_host(t, &h, &s, &mc)
 	defer {
 		text_edit_destroy(&h.text_edit)
 		dagda.frame_destroy(&h.frame)
@@ -439,7 +441,8 @@ test_structured_edit_validation_and_storage_lifetime :: proc(t: ^testing.T) {
 	defer st_destroy(&s)
 	mc: Memory_Clipboard
 	defer memory_clipboard_destroy(&mc)
-	h := st_make_host(t, &s, &mc)
+	h: Host
+	st_make_host(t, &h, &s, &mc)
 	defer {
 		text_edit_destroy(&h.text_edit)
 		dagda.frame_destroy(&h.frame)
@@ -528,7 +531,8 @@ test_structured_edit_with_sdl_window_events :: proc(t: ^testing.T) {
 	mc: Memory_Clipboard
 	defer memory_clipboard_destroy(&mc)
 
-	h := st_make_host(t, &s, &mc)
+	h: Host
+	st_make_host(t, &h, &s, &mc)
 	h.window = window
 	h.ime_window = window
 	defer {

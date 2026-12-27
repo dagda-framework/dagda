@@ -111,13 +111,13 @@ po_event :: proc(user_data: rawptr, ev: Popover_Event) -> bool {
 }
 
 @(private = "file")
-po_setup :: proc(t: ^testing.T, a: ^PO_App) -> (h: Host, ok: bool) {
+po_setup :: proc(t: ^testing.T, h: ^Host, a: ^PO_App) -> (ok: bool) {
 	a.text = strings.clone("Hi @an")
 	a.editable = {PO_FIELD}
 	for i in 0 ..< 3 {
 		a.styles[i] = {id = PO_ROW + dagda.Object_Id(i), style = {box = .None}}
 	}
-	h = Host{
+	h^ = Host{
 		app = App{
 			title                 = "Popover Test",
 			width                 = 640,
@@ -134,9 +134,9 @@ po_setup :: proc(t: ^testing.T, a: ^PO_App) -> (h: Host, ok: bool) {
 		viewport = {width = 640, height = 400},
 	}
 	h.menu.highlighted = -1
-	if !testing.expect(t, font_init(&h.font)) { return h, false }
-	if !testing.expect(t, host_rebuild_frame(&h)) { return h, false }
-	return h, true
+	if !testing.expect(t, font_init(&h.font)) { return false }
+	if !testing.expect(t, host_rebuild_frame(h)) { return false }
+	return true
 }
 
 @(private = "file")
@@ -226,7 +226,8 @@ po_highlight :: proc(h: ^Host) -> (dagda.Object_Id, bool) {
 test_popover_none_leaves_frame_alone :: proc(t: ^testing.T) {
 	sync.mutex_guard(&sdl_test_mu)
 	a: PO_App
-	h, ok := po_setup(t, &a)
+	h: Host
+	ok := po_setup(t, &h, &a)
 	defer po_destroy(&h, &a)
 	if !ok { return }
 	testing.expect_value(t, len(h.frame.elements), 3)
@@ -242,7 +243,8 @@ test_popover_none_leaves_frame_alone :: proc(t: ^testing.T) {
 test_popover_caret_keyboard :: proc(t: ^testing.T) {
 	sync.mutex_guard(&sdl_test_mu)
 	a: PO_App
-	h, ok := po_setup(t, &a)
+	h: Host
+	ok := po_setup(t, &h, &a)
 	defer po_destroy(&h, &a)
 	if !ok { return }
 	po_open_list(t, &h, &a)
@@ -328,7 +330,8 @@ test_popover_caret_keyboard :: proc(t: ^testing.T) {
 test_popover_pointer :: proc(t: ^testing.T) {
 	sync.mutex_guard(&sdl_test_mu)
 	a: PO_App
-	h, ok := po_setup(t, &a)
+	h: Host
+	ok := po_setup(t, &h, &a)
 	defer po_destroy(&h, &a)
 	if !ok { return }
 	a.disable_1 = true
@@ -366,7 +369,8 @@ test_popover_pointer :: proc(t: ^testing.T) {
 test_popover_element_focus_moves_in_and_back :: proc(t: ^testing.T) {
 	sync.mutex_guard(&sdl_test_mu)
 	a: PO_App
-	h, ok := po_setup(t, &a)
+	h: Host
+	ok := po_setup(t, &h, &a)
 	defer po_destroy(&h, &a)
 	if !ok { return }
 	h.focus = {has_focus = true, focused_id = PO_BUTTON}
@@ -400,7 +404,8 @@ test_popover_element_focus_moves_in_and_back :: proc(t: ^testing.T) {
 test_popover_anchor_hidden_and_deactivation :: proc(t: ^testing.T) {
 	sync.mutex_guard(&sdl_test_mu)
 	a: PO_App
-	h, ok := po_setup(t, &a)
+	h: Host
+	ok := po_setup(t, &h, &a)
 	defer po_destroy(&h, &a)
 	if !ok { return }
 	a.keep = true
@@ -434,7 +439,8 @@ test_popover_anchor_hidden_and_deactivation :: proc(t: ^testing.T) {
 test_popover_driver :: proc(t: ^testing.T) {
 	sync.mutex_guard(&sdl_test_mu)
 	a: PO_App
-	h, ok := po_setup(t, &a)
+	h: Host
+	ok := po_setup(t, &h, &a)
 	defer po_destroy(&h, &a)
 	if !ok { return }
 	run_op :: proc(h: ^Host, line: string) -> string {
@@ -509,7 +515,8 @@ test_popover_driver :: proc(t: ^testing.T) {
 test_popover_accessibility :: proc(t: ^testing.T) {
 	sync.mutex_guard(&sdl_test_mu)
 	a: PO_App
-	h, ok := po_setup(t, &a)
+	h: Host
+	ok := po_setup(t, &h, &a)
 	defer po_destroy(&h, &a)
 	if !ok { return }
 	po_open_list(t, &h, &a)
@@ -549,7 +556,8 @@ test_popover_rendering_two_scales :: proc(t: ^testing.T) {
 		if !testing.expect(t, r != nil) { return }
 		defer sdl.DestroyRenderer(r)
 		a: PO_App
-		h, ok := po_setup(t, &a)
+		h: Host
+		ok := po_setup(t, &h, &a)
 		defer po_destroy(&h, &a)
 		if !ok { return }
 		h.renderer = r

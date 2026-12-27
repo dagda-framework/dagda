@@ -11,7 +11,9 @@ what a professional tool looks like in Dagda today.
   cancel. The formula field shows the active cell's raw content (`18250`,
   `=SUM(B2:E2)`); Enter commits and moves down, Escape cancels, and the
   check and cross buttons do the same. F2 or a double click edits the
-  active cell there.
+  active cell there, and so does typing with the grid focused: the typed
+  character replaces the cell's content (`App.on_unfocused_text`,
+  [docs/type-to-edit.md](../../docs/type-to-edit.md)).
 - **Grid.** Click a cell, or use the arrow keys, Page Up/Down, Home/End
   (Ctrl for the sheet's corners) and Enter; Shift extends a range; a
   column or row header selects the column or row; Delete clears. Formulas
@@ -71,5 +73,5 @@ SDL_VIDEODRIVER=dummy python3 examples/grid-inspector/tests/e2e_grid_inspector.p
 It checks deterministic light and dark captures and a narrow window, then
 drives the live app by pointer, keyboard and driver: selection and the
 formula bar, Enter and Escape, the commit button, a driver edit, the name
-box, F2, the number format, decimals and alignment (each three ways), bold,
+box, F2, typing on the grid (and an input method composition), the number format, decimals and alignment (each three ways), bold,
 the fill colour in the captured pixels, and collapsing a section.

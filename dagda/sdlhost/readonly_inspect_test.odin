@@ -159,6 +159,19 @@ ro_present_count :: proc() -> u64 {
 	}
 }
 
+// ro_await_present waits (bounded) until a present after `since` lands. With
+// vsync on, the host holds back a present inside one refresh interval and
+// answers driver reads meanwhile, so a read alone does not fence a present.
+@(private = "file")
+ro_await_present :: proc(since: u64) {
+	for _ in 0 ..< 200 {
+		if ro_present_count() > since {
+			return
+		}
+		time.sleep(5 * time.Millisecond)
+	}
+}
+
 @(private = "file")
 ro_client_thread :: proc(data: rawptr) {
 	f := (^Readonly_Inspect_Fixture)(data)
@@ -181,8 +194,9 @@ ro_client_thread :: proc(data: rawptr) {
 	if inv_ok {
 		delete(inv_reply)
 	}
-	// One inspect round-trip executes on the next loop pass, after host_present
-	// for the invoke has already completed.
+	// Wait for the invoke's present, then one inspect round-trip so the
+	// counts are read after that loop pass has finished.
+	ro_await_present(p0)
 	sync_reply, sync_ok := ro_send(fd, &reader, `{"op":"inspect","role":"present.position"}` + "\n")
 	if sync_ok {
 		delete(sync_reply)
@@ -250,8 +264,9 @@ ro_client_thread :: proc(data: rawptr) {
 			break
 		}
 	}
-	// One more serialized read executes on a subsequent loop pass, after any
-	// RenderPresent from the hide iteration has completed.
+	// Wait for the hide's present, then one more serialized read on a later
+	// loop pass, after that RenderPresent has completed.
+	ro_await_present(p_ro1)
 	if fence_reply, fence_ok := ro_send(fd, &reader, `{"op":"inspect","role":"present.title"}` + "\n"); fence_ok {
 		delete(fence_reply)
 	}

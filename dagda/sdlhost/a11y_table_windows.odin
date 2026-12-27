@@ -14,19 +14,19 @@ Win_Table_Interface :: struct {
 }
 
 Win_Table_Unknown :: struct {
-	QueryInterface: proc "system" (this: ^Win_Table_Interface, iid: win.REFIID, result: ^rawptr) -> win.HRESULT,
-	AddRef: proc "system" (this: ^Win_Table_Interface) -> win.ULONG,
-	Release: proc "system" (this: ^Win_Table_Interface) -> win.ULONG,
+	QueryInterface: proc "com" (this: ^Win_Table_Interface, iid: win.REFIID, result: ^rawptr) -> win.HRESULT,
+	AddRef: proc "com" (this: ^Win_Table_Interface) -> win.ULONG,
+	Release: proc "com" (this: ^Win_Table_Interface) -> win.ULONG,
 }
 
-table_qi :: proc "system" (this: ^Win_Table_Interface, iid: win.REFIID, result: ^rawptr) -> win.HRESULT {
+table_qi :: proc "com" (this: ^Win_Table_Interface, iid: win.REFIID, result: ^rawptr) -> win.HRESULT {
 	context = runtime.default_context()
 	return node_qi_impl(this.owner, iid, result)
 }
-table_ref :: proc "system" (this: ^Win_Table_Interface) -> win.ULONG {
+table_ref :: proc "com" (this: ^Win_Table_Interface) -> win.ULONG {
 	return node_add_ref_impl(this.owner)
 }
-table_release :: proc "system" (this: ^Win_Table_Interface) -> win.ULONG {
+table_release :: proc "com" (this: ^Win_Table_Interface) -> win.ULONG {
 	context = runtime.default_context()
 	return node_release_impl(this.owner)
 }
@@ -35,9 +35,9 @@ IID_IGridProvider := win.IID{0xb17d6187, 0x0907, 0x464b, {0xa1, 0x68, 0x0e, 0xf1
 UIA_GridPatternId :: i32(10006)
 Win_Grid_VTable :: struct {
 	using unknown: Win_Table_Unknown,
-	GetItem: proc "system" (this: ^Win_Table_Interface, row, column: i32, result: ^^IRawElementProviderSimple) -> win.HRESULT,
-	RowCount: proc "system" (this: ^Win_Table_Interface, result: ^i32) -> win.HRESULT,
-	ColumnCount: proc "system" (this: ^Win_Table_Interface, result: ^i32) -> win.HRESULT,
+	GetItem: proc "com" (this: ^Win_Table_Interface, row, column: i32, result: ^^IRawElementProviderSimple) -> win.HRESULT,
+	RowCount: proc "com" (this: ^Win_Table_Interface, result: ^i32) -> win.HRESULT,
+	ColumnCount: proc "com" (this: ^Win_Table_Interface, result: ^i32) -> win.HRESULT,
 }
 win_Grid_vtbl := Win_Grid_VTable{
 	unknown = {table_qi, table_ref, table_release},
@@ -50,11 +50,11 @@ IID_IGridItemProvider := win.IID{0xd02541f1, 0xfb81, 0x4d64, {0xae, 0x32, 0xf5, 
 UIA_GridItemPatternId :: i32(10007)
 Win_GridItem_VTable :: struct {
 	using unknown: Win_Table_Unknown,
-	Row: proc "system" (this: ^Win_Table_Interface, result: ^i32) -> win.HRESULT,
-	Column: proc "system" (this: ^Win_Table_Interface, result: ^i32) -> win.HRESULT,
-	RowSpan: proc "system" (this: ^Win_Table_Interface, result: ^i32) -> win.HRESULT,
-	ColumnSpan: proc "system" (this: ^Win_Table_Interface, result: ^i32) -> win.HRESULT,
-	ContainingGrid: proc "system" (this: ^Win_Table_Interface, result: ^^IRawElementProviderSimple) -> win.HRESULT,
+	Row: proc "com" (this: ^Win_Table_Interface, result: ^i32) -> win.HRESULT,
+	Column: proc "com" (this: ^Win_Table_Interface, result: ^i32) -> win.HRESULT,
+	RowSpan: proc "com" (this: ^Win_Table_Interface, result: ^i32) -> win.HRESULT,
+	ColumnSpan: proc "com" (this: ^Win_Table_Interface, result: ^i32) -> win.HRESULT,
+	ContainingGrid: proc "com" (this: ^Win_Table_Interface, result: ^^IRawElementProviderSimple) -> win.HRESULT,
 }
 win_GridItem_vtbl := Win_GridItem_VTable{
 	unknown = {table_qi, table_ref, table_release},
@@ -69,9 +69,9 @@ IID_ITableProvider := win.IID{0x9c860395, 0x97b3, 0x490a, {0xb5, 0x2a, 0x85, 0x8
 UIA_TablePatternId :: i32(10012)
 Win_Table_VTable :: struct {
 	using unknown: Win_Table_Unknown,
-	GetRowHeaders: proc "system" (this: ^Win_Table_Interface, result: ^^UIA_SAFEARRAY) -> win.HRESULT,
-	GetColumnHeaders: proc "system" (this: ^Win_Table_Interface, result: ^^UIA_SAFEARRAY) -> win.HRESULT,
-	RowOrColumnMajor: proc "system" (this: ^Win_Table_Interface, result: ^i32) -> win.HRESULT,
+	GetRowHeaders: proc "com" (this: ^Win_Table_Interface, result: ^^UIA_SAFEARRAY) -> win.HRESULT,
+	GetColumnHeaders: proc "com" (this: ^Win_Table_Interface, result: ^^UIA_SAFEARRAY) -> win.HRESULT,
+	RowOrColumnMajor: proc "com" (this: ^Win_Table_Interface, result: ^i32) -> win.HRESULT,
 }
 win_Table_vtbl := Win_Table_VTable{
 	unknown = {table_qi, table_ref, table_release},
@@ -84,8 +84,8 @@ IID_ITableItemProvider := win.IID{0xb9734fa6, 0x771f, 0x4d78, {0x9c, 0x90, 0x25,
 UIA_TableItemPatternId :: i32(10013)
 Win_TableItem_VTable :: struct {
 	using unknown: Win_Table_Unknown,
-	GetRowHeaderItems: proc "system" (this: ^Win_Table_Interface, result: ^^UIA_SAFEARRAY) -> win.HRESULT,
-	GetColumnHeaderItems: proc "system" (this: ^Win_Table_Interface, result: ^^UIA_SAFEARRAY) -> win.HRESULT,
+	GetRowHeaderItems: proc "com" (this: ^Win_Table_Interface, result: ^^UIA_SAFEARRAY) -> win.HRESULT,
+	GetColumnHeaderItems: proc "com" (this: ^Win_Table_Interface, result: ^^UIA_SAFEARRAY) -> win.HRESULT,
 }
 win_TableItem_vtbl := Win_TableItem_VTable{
 	unknown = {table_qi, table_ref, table_release},
@@ -97,11 +97,11 @@ IID_ISelectionItemProvider := win.IID{0x2acad808, 0xb2d4, 0x452d, {0xa4, 0x07, 0
 UIA_SelectionItemPatternId :: i32(10010)
 Win_SelectionItem_VTable :: struct {
 	using unknown: Win_Table_Unknown,
-	Select: proc "system" (this: ^Win_Table_Interface) -> win.HRESULT,
-	AddToSelection: proc "system" (this: ^Win_Table_Interface) -> win.HRESULT,
-	RemoveFromSelection: proc "system" (this: ^Win_Table_Interface) -> win.HRESULT,
-	IsSelected: proc "system" (this: ^Win_Table_Interface, result: ^win.BOOL) -> win.HRESULT,
-	SelectionContainer: proc "system" (this: ^Win_Table_Interface, result: ^^IRawElementProviderSimple) -> win.HRESULT,
+	Select: proc "com" (this: ^Win_Table_Interface) -> win.HRESULT,
+	AddToSelection: proc "com" (this: ^Win_Table_Interface) -> win.HRESULT,
+	RemoveFromSelection: proc "com" (this: ^Win_Table_Interface) -> win.HRESULT,
+	IsSelected: proc "com" (this: ^Win_Table_Interface, result: ^win.BOOL) -> win.HRESULT,
+	SelectionContainer: proc "com" (this: ^Win_Table_Interface, result: ^^IRawElementProviderSimple) -> win.HRESULT,
 }
 win_SelectionItem_vtbl := Win_SelectionItem_VTable{
 	unknown = {table_qi, table_ref, table_release},
@@ -116,9 +116,9 @@ IID_ISelectionProvider := win.IID{0xfb8b03af, 0x3bdf, 0x48d4, {0xbd, 0x36, 0x1a,
 UIA_SelectionPatternId :: i32(10001)
 Win_Selection_VTable :: struct {
 	using unknown: Win_Table_Unknown,
-	GetSelection: proc "system" (this: ^Win_Table_Interface, result: ^^UIA_SAFEARRAY) -> win.HRESULT,
-	CanSelectMultiple: proc "system" (this: ^Win_Table_Interface, result: ^win.BOOL) -> win.HRESULT,
-	IsSelectionRequired: proc "system" (this: ^Win_Table_Interface, result: ^win.BOOL) -> win.HRESULT,
+	GetSelection: proc "com" (this: ^Win_Table_Interface, result: ^^UIA_SAFEARRAY) -> win.HRESULT,
+	CanSelectMultiple: proc "com" (this: ^Win_Table_Interface, result: ^win.BOOL) -> win.HRESULT,
+	IsSelectionRequired: proc "com" (this: ^Win_Table_Interface, result: ^win.BOOL) -> win.HRESULT,
 }
 win_Selection_vtbl := Win_Selection_VTable{
 	unknown = {table_qi, table_ref, table_release},
@@ -141,7 +141,7 @@ uia_table_provider_locked :: proc(s: ^Win_A11y_State, id: dagda.Object_Id, resul
 	return UIA_S_OK
 }
 
-uia_table_item :: proc "system" (this: ^Win_Table_Interface, row, column: i32, result: ^^IRawElementProviderSimple) -> win.HRESULT {
+uia_table_item :: proc "com" (this: ^Win_Table_Interface, row, column: i32, result: ^^IRawElementProviderSimple) -> win.HRESULT {
 	if result == nil { return UIA_E_POINTER }
 	result^ = nil
 	context = runtime.default_context()
@@ -168,7 +168,7 @@ uia_table_position :: proc(this: ^Win_Table_Interface) -> (Accessibility_Table_P
 	return {}, false
 }
 
-uia_table_row_count :: proc "system" (this: ^Win_Table_Interface, result: ^i32) -> win.HRESULT {
+uia_table_row_count :: proc "com" (this: ^Win_Table_Interface, result: ^i32) -> win.HRESULT {
 	if result == nil { return UIA_E_POINTER }
 	result^ = 0
 	context = runtime.default_context()
@@ -178,7 +178,7 @@ uia_table_row_count :: proc "system" (this: ^Win_Table_Interface, result: ^i32) 
 	return UIA_S_OK
 }
 
-uia_table_column_count :: proc "system" (this: ^Win_Table_Interface, result: ^i32) -> win.HRESULT {
+uia_table_column_count :: proc "com" (this: ^Win_Table_Interface, result: ^i32) -> win.HRESULT {
 	if result == nil { return UIA_E_POINTER }
 	result^ = 0
 	context = runtime.default_context()
@@ -188,7 +188,7 @@ uia_table_column_count :: proc "system" (this: ^Win_Table_Interface, result: ^i3
 	return UIA_S_OK
 }
 
-uia_table_row :: proc "system" (this: ^Win_Table_Interface, result: ^i32) -> win.HRESULT {
+uia_table_row :: proc "com" (this: ^Win_Table_Interface, result: ^i32) -> win.HRESULT {
 	if result == nil { return UIA_E_POINTER }
 	result^ = 0
 	context = runtime.default_context()
@@ -198,7 +198,7 @@ uia_table_row :: proc "system" (this: ^Win_Table_Interface, result: ^i32) -> win
 	return UIA_S_OK
 }
 
-uia_table_column :: proc "system" (this: ^Win_Table_Interface, result: ^i32) -> win.HRESULT {
+uia_table_column :: proc "com" (this: ^Win_Table_Interface, result: ^i32) -> win.HRESULT {
 	if result == nil { return UIA_E_POINTER }
 	result^ = 0
 	context = runtime.default_context()
@@ -208,7 +208,7 @@ uia_table_column :: proc "system" (this: ^Win_Table_Interface, result: ^i32) -> 
 	return UIA_S_OK
 }
 
-uia_table_span :: proc "system" (this: ^Win_Table_Interface, result: ^i32) -> win.HRESULT {
+uia_table_span :: proc "com" (this: ^Win_Table_Interface, result: ^i32) -> win.HRESULT {
 	if result == nil { return UIA_E_POINTER }
 	result^ = 0
 	context = runtime.default_context()
@@ -220,7 +220,7 @@ uia_table_span :: proc "system" (this: ^Win_Table_Interface, result: ^i32) -> wi
 
 
 
-uia_table_container :: proc "system" (this: ^Win_Table_Interface, result: ^^IRawElementProviderSimple) -> win.HRESULT {
+uia_table_container :: proc "com" (this: ^Win_Table_Interface, result: ^^IRawElementProviderSimple) -> win.HRESULT {
 	if result == nil { return UIA_E_POINTER }
 	result^ = nil
 	context = runtime.default_context()
@@ -232,7 +232,7 @@ uia_table_container :: proc "system" (this: ^Win_Table_Interface, result: ^^IRaw
 	return uia_table_provider_locked(s, n.table.table_id, result)
 }
 
-uia_table_no_headers :: proc "system" (this: ^Win_Table_Interface, result: ^^UIA_SAFEARRAY) -> win.HRESULT {
+uia_table_no_headers :: proc "com" (this: ^Win_Table_Interface, result: ^^UIA_SAFEARRAY) -> win.HRESULT {
 	if result == nil { return UIA_E_POINTER }
 	result^ = nil
 	context = runtime.default_context()
@@ -245,7 +245,7 @@ uia_table_no_headers :: proc "system" (this: ^Win_Table_Interface, result: ^^UIA
 	return result^ != nil ? UIA_S_OK : UIA_E_OUTOFMEMORY
 }
 
-uia_table_headers :: proc "system" (this: ^Win_Table_Interface, result: ^^UIA_SAFEARRAY) -> win.HRESULT {
+uia_table_headers :: proc "com" (this: ^Win_Table_Interface, result: ^^UIA_SAFEARRAY) -> win.HRESULT {
 	if result == nil { return UIA_E_POINTER }
 	result^ = nil
 	context = runtime.default_context()
@@ -267,7 +267,7 @@ uia_table_headers :: proc "system" (this: ^Win_Table_Interface, result: ^^UIA_SA
 	return result^ != nil ? UIA_S_OK : UIA_E_OUTOFMEMORY
 }
 
-uia_table_row_major :: proc "system" (this: ^Win_Table_Interface, result: ^i32) -> win.HRESULT {
+uia_table_row_major :: proc "com" (this: ^Win_Table_Interface, result: ^i32) -> win.HRESULT {
 	if result == nil { return UIA_E_POINTER }
 	result^ = 0
 	context = runtime.default_context()
@@ -286,22 +286,22 @@ uia_table_queue_selection :: proc(this: ^Win_Table_Interface, kind: Win_A11y_Com
 	return win_a11y_enqueue_command(this.owner.state, cmd) ? UIA_S_OK : UIA_E_ELEMENTNOTAVAILABLE
 }
 
-uia_table_select :: proc "system" (this: ^Win_Table_Interface) -> win.HRESULT {
+uia_table_select :: proc "com" (this: ^Win_Table_Interface) -> win.HRESULT {
 	context = runtime.default_context()
 	return uia_table_queue_selection(this, .Select_Row)
 }
 
-uia_table_add_to_selection :: proc "system" (this: ^Win_Table_Interface) -> win.HRESULT {
+uia_table_add_to_selection :: proc "com" (this: ^Win_Table_Interface) -> win.HRESULT {
 	context = runtime.default_context()
 	return uia_table_queue_selection(this, .Add_Row)
 }
 
-uia_table_remove_from_selection :: proc "system" (this: ^Win_Table_Interface) -> win.HRESULT {
+uia_table_remove_from_selection :: proc "com" (this: ^Win_Table_Interface) -> win.HRESULT {
 	context = runtime.default_context()
 	return uia_table_queue_selection(this, .Remove_Row)
 }
 
-uia_table_selected :: proc "system" (this: ^Win_Table_Interface, result: ^win.BOOL) -> win.HRESULT {
+uia_table_selected :: proc "com" (this: ^Win_Table_Interface, result: ^win.BOOL) -> win.HRESULT {
 	if result == nil { return UIA_E_POINTER }
 	result^ = false
 	context = runtime.default_context()
@@ -311,7 +311,7 @@ uia_table_selected :: proc "system" (this: ^Win_Table_Interface, result: ^win.BO
 	return UIA_S_OK
 }
 
-uia_table_selection :: proc "system" (this: ^Win_Table_Interface, result: ^^UIA_SAFEARRAY) -> win.HRESULT {
+uia_table_selection :: proc "com" (this: ^Win_Table_Interface, result: ^^UIA_SAFEARRAY) -> win.HRESULT {
 	if result == nil { return UIA_E_POINTER }
 	result^ = nil
 	context = runtime.default_context()
@@ -333,7 +333,7 @@ uia_table_selection :: proc "system" (this: ^Win_Table_Interface, result: ^^UIA_
 	return result^ != nil ? UIA_S_OK : UIA_E_OUTOFMEMORY
 }
 
-uia_table_multi :: proc "system" (this: ^Win_Table_Interface, result: ^win.BOOL) -> win.HRESULT {
+uia_table_multi :: proc "com" (this: ^Win_Table_Interface, result: ^win.BOOL) -> win.HRESULT {
 	if result == nil { return UIA_E_POINTER }
 	result^ = false
 	context = runtime.default_context()
@@ -343,7 +343,7 @@ uia_table_multi :: proc "system" (this: ^Win_Table_Interface, result: ^win.BOOL)
 	return UIA_S_OK
 }
 
-uia_table_required :: proc "system" (this: ^Win_Table_Interface, result: ^win.BOOL) -> win.HRESULT {
+uia_table_required :: proc "com" (this: ^Win_Table_Interface, result: ^win.BOOL) -> win.HRESULT {
 	if result == nil { return UIA_E_POINTER }
 	result^ = false
 	context = runtime.default_context()

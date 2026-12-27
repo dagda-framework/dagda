@@ -54,8 +54,7 @@ ss_canvas :: proc(data: rawptr) -> dagda.Canvas {
 }
 
 @(private = "file")
-ss_setup :: proc(t: ^testing.T, a: ^SS_Scene, renderer: ^sdl.Renderer, viewport: dagda.Size) -> (Host, bool) {
-	h: Host
+ss_setup :: proc(t: ^testing.T, h: ^Host, a: ^SS_Scene, renderer: ^sdl.Renderer, viewport: dagda.Size) -> bool {
 	h.renderer = renderer
 	h.viewport = viewport
 	h.app = {
@@ -68,11 +67,11 @@ ss_setup :: proc(t: ^testing.T, a: ^SS_Scene, renderer: ^sdl.Renderer, viewport:
 		button_styles = a.styles,
 		palette       = &a.palette,
 	}
-	if !testing.expect(t, font_init(&h.font) && host_rebuild_frame(&h)) {
-		ss_destroy(&h)
-		return h, false
+	if !testing.expect(t, font_init(&h.font) && host_rebuild_frame(h)) {
+		ss_destroy(h)
+		return false
 	}
-	return h, true
+	return true
 }
 
 @(private = "file")
@@ -182,7 +181,8 @@ test_surface_shadow_pixels_1x_and_2x :: proc(t: ^testing.T) {
 			styles      = styles[:],
 			palette     = SS_PALETTE,
 		}
-		h, ok := ss_setup(t, &a, renderer, {480, 320})
+		h: Host
+		ok := ss_setup(t, &h, &a, renderer, {480, 320})
 		if !ok { return }
 		defer ss_destroy(&h)
 		ss_draw(t, &h, renderer)
@@ -331,7 +331,8 @@ test_surface_shadow_button_batching :: proc(t: ^testing.T) {
 				palette     = SS_PALETTE,
 			}
 			shadow_batching = batch
-			h, ok := ss_setup(t, &a, renderer, {200, 80})
+			h: Host
+			ok := ss_setup(t, &h, &a, renderer, {200, 80})
 			shadow_batching = true
 			if !ok { return }
 			defer ss_destroy(&h)

@@ -129,9 +129,55 @@ key_tips := [?]sdlhost.Key_Tip{
   once from any level.
 - Menu-bar mnemonics and menu-bar focus (`Left`, `Right`, `Down`, `Enter`)
   belong to level 0 only.
-- Stepping back does not run anything, and the app is not told about it. If
-  a tip opened something the app draws (a collapsed group's list), that
-  stays as the target left it until the app closes it.
+- Stepping back runs no tip's target. If a tip opened something the app
+  draws (a collapsed group's list), the app closes it when it hears the
+  level change, below.
+
+### Telling the app when the level changes
+
+`App.on_key_tip_level` (issue #325) is called on the host thread each time
+the shown level changes, with the level left, the level shown now and why:
+
+```odin
+app_key_tip_level :: proc(user_data: rawptr, ev: sdlhost.Key_Tip_Level_Event) -> bool {
+	s := (^App_State)(user_data)
+	if ev.from != LEVEL_SHAPES || !s.shapes_open {
+		return false
+	}
+	s.shapes_open = false // the Shapes list belongs to its level
+	return true           // rebuild
+}
+
+app := sdlhost.App{
+	// ...
+	key_tips         = s.key_tips[:],
+	on_key_tip_level = app_key_tip_level,
+}
+```
+
+- `from` and `to` are levels; `KEY_TIP_LEVEL_NONE` (-1) is KeyTip mode
+  off, in `from` when it starts and in `to` when it ends.
+- `reason` is `.Entered` (`Alt`, `Ctrl+F2` on macOS, or `hint-type
+  --open`), `.Opened` (a tip with `opens`), `.Stepped_Back` (`Escape` or
+  `Backspace` with nothing typed, or `hint-type --step back`) or `.Left`
+  (a tip without `opens`, `Escape` at level 0, another `Alt` tap, a click,
+  losing window focus, the command palette, a field, dialog or popup
+  taking the keyboard, or `hint-type --step cancel`).
+- Typing or removing a key of a tip is not a level change.
+- It runs once per change, in order, after the key, click or driver command
+  that made it has been handled. For a tip with `opens`, the tip's target
+  runs and the frame is rebuilt first, so the new level's tips are already
+  resolved. Return true to rebuild.
+- `current_action_origin()` is `.Driver` for changes made by `hint-type`,
+  `.Local` otherwise.
+- `sdlhost.key_tip_level()` reports the shown level from a builder, handler
+  or callback, or `KEY_TIP_LEVEL_NONE`. A builder can use it to draw
+  something only while a level is shown.
+- An app that leaves it nil behaves exactly as before.
+
+`examples/keytip-levels` closes its Shapes list this way when `Escape`
+steps back from the list's level, and when a click or another `Alt` leaves
+KeyTip mode from it.
 
 ## Input precedence
 
@@ -156,7 +202,9 @@ Hints never take over:
   hints (returning `Hints_Blocked` when blocked by editable focus, IME, dialog,
   or popup), steps back or cancels, and types a hint sequence. Its reply
   reports `level`. `--step back` is `Escape`: a typed key, then a level, then
-  out.
+  out. Both steps reach `App.on_key_tip_level`; when it asks for a rebuild,
+  the op rebuilds before it replies, so the next command sees the frame the
+  app left (the Shapes list closed).
 - One `hint-type` call can cross levels: `hint-type --open NP` opens the
   Insert tab and runs Picture. The keys of each level are checked against the
   frame that level lands on, before any of them is typed. If a later level

@@ -48,11 +48,16 @@ KL_App :: struct {
 	tab:         dagda.Object_Id,
 	shapes_open: bool,
 	invoked:     [dynamic]dagda.Object_Id,
+	// #325: what App.on_key_tip_level heard, and the level the builder saw.
+	level_events:  [dynamic]Key_Tip_Level_Event,
+	level_origins: [dynamic]Action_Origin,
+	built_level:   int,
 }
 
 @(private = "file")
 kl_canvas :: proc(user_data: rawptr) -> dagda.Canvas {
 	a := (^KL_App)(user_data)
+	a.built_level = key_tip_level()
 	clear(&a.elements)
 	append(&a.elements,
 		dagda.Canvas_Element{info = {id = KL_TAB_HOME, role = "tab.home"}, kind = .Button, text = "Home", bounds = {x = 20, y = 40, width = 80, height = 28}},
@@ -98,7 +103,7 @@ kl_handle :: proc(user_data: rawptr, id: dagda.Object_Id, action: dagda.Action) 
 }
 
 @(private = "file")
-kl_setup :: proc(t: ^testing.T, a: ^KL_App) -> (h: Host, ok: bool) {
+kl_setup :: proc(t: ^testing.T, h: ^Host, a: ^KL_App) -> (ok: bool) {
 	a.tab = KL_TAB_HOME
 	a.file_items = {
 		{info = {id = KL_ITEM_NEW, role = "file.new"}, text = "&New", enabled = true},
@@ -131,18 +136,22 @@ kl_setup :: proc(t: ^testing.T, a: ^KL_App) -> (h: Host, ok: bool) {
 		key_tips  = a.key_tips[:],
 	}
 	if !testing.expect(t, font_init(&h.font)) {
-		return {}, false
+		h^ = {}
+		return false
 	}
-	if !testing.expect(t, host_rebuild_frame(&h)) {
+	if !testing.expect(t, host_rebuild_frame(h)) {
 		font_destroy(&h.font)
-		return {}, false
+		h^ = {}
+		return false
 	}
-	return h, true
+	return true
 }
 
 @(private = "file")
 kl_destroy :: proc(h: ^Host, a: ^KL_App) {
 	delete(a.invoked)
+	delete(a.level_events)
+	delete(a.level_origins)
 	delete(a.elements)
 	font_destroy_textures(&h.font)
 	font_destroy(&h.font)
@@ -194,7 +203,8 @@ kl_op :: proc(h: ^Host, op: driver.Host_Op_Proc, line: string) -> (reply: string
 test_keytip_level_opens_and_shows_only_that_level :: proc(t: ^testing.T) {
 	sync.mutex_guard(&sdl_test_mu)
 	a: KL_App
-	h, ok := kl_setup(t, &a)
+	h: Host
+	ok := kl_setup(t, &h, &a)
 	if !ok { return }
 	defer kl_destroy(&h, &a)
 	defer free_all(context.temp_allocator)
@@ -251,7 +261,8 @@ test_keytip_level_opens_and_shows_only_that_level :: proc(t: ^testing.T) {
 test_keytip_level_escape_steps_back_then_leaves :: proc(t: ^testing.T) {
 	sync.mutex_guard(&sdl_test_mu)
 	a: KL_App
-	h, ok := kl_setup(t, &a)
+	h: Host
+	ok := kl_setup(t, &h, &a)
 	if !ok { return }
 	defer kl_destroy(&h, &a)
 	defer free_all(context.temp_allocator)
@@ -318,7 +329,8 @@ test_keytip_level_escape_steps_back_then_leaves :: proc(t: ^testing.T) {
 test_keytip_level_stack_returns_to_a_level_already_open :: proc(t: ^testing.T) {
 	sync.mutex_guard(&sdl_test_mu)
 	a: KL_App
-	h, ok := kl_setup(t, &a)
+	h: Host
+	ok := kl_setup(t, &h, &a)
 	if !ok { return }
 	defer kl_destroy(&h, &a)
 	defer free_all(context.temp_allocator)
@@ -353,7 +365,8 @@ test_keytip_level_stack_returns_to_a_level_already_open :: proc(t: ^testing.T) {
 test_driver_hint_type_crosses_levels_in_one_call :: proc(t: ^testing.T) {
 	sync.mutex_guard(&sdl_test_mu)
 	a: KL_App
-	h, ok := kl_setup(t, &a)
+	h: Host
+	ok := kl_setup(t, &h, &a)
 	if !ok { return }
 	defer kl_destroy(&h, &a)
 	defer free_all(context.temp_allocator)
@@ -422,4 +435,210 @@ test_driver_hint_type_crosses_levels_in_one_call :: proc(t: ^testing.T) {
 	testing.expect(t, strings.contains(r8, `"error":"Hint_Extra_Keys"`), r8)
 	testing.expect_value(t, len(a.invoked), ran + 1)
 	testing.expect_value(t, a.invoked[len(a.invoked) - 1], KL_TAB_INSERT)
+}
+
+// #325: the app closes the Shapes list when the list's level is left.
+@(private = "file")
+kl_on_level :: proc(user_data: rawptr, ev: Key_Tip_Level_Event) -> bool {
+	a := (^KL_App)(user_data)
+	append(&a.level_events, ev)
+	append(&a.level_origins, current_action_origin())
+	if ev.from == KL_SHAPE_LIST && a.shapes_open {
+		a.shapes_open = false
+		return true
+	}
+	return false
+}
+
+// kl_event dispatches ev the way the run loop does, so level changes are
+// delivered after the event as they are in an app.
+@(private = "file")
+kl_event :: proc(h: ^Host, ev: sdl.Event) -> bool {
+	e := ev
+	next: sdl.Event
+	ok, _ := host_dispatch_window_event_body(h, &e, "dummy", &next)
+	return ok
+}
+
+@(private = "file")
+kl_press :: proc(h: ^Host, key: sdl.Keycode, mod: sdl.Keymod = {}, down := true) {
+	ev: sdl.Event
+	ev.type = down ? .KEY_DOWN : .KEY_UP
+	ev.key.key = key
+	ev.key.mod = mod
+	ev.key.down = down
+	_ = kl_event(h, ev)
+}
+
+@(private = "file")
+kl_alt :: proc(h: ^Host) {
+	kl_press(h, sdl.K_LALT, sdl.KMOD_LALT, true)
+	kl_press(h, sdl.K_LALT, {}, false)
+}
+
+@(private = "file")
+kl_expect_event :: proc(t: ^testing.T, a: ^KL_App, i: int, from, to: int, reason: Key_Tip_Level_Reason, loc := #caller_location) {
+	if !testing.expectf(t, len(a.level_events) > i, "expected event %d, have %d", i, len(a.level_events), loc = loc) {
+		return
+	}
+	ev := a.level_events[i]
+	testing.expect_value(t, ev, Key_Tip_Level_Event{from = from, to = to, reason = reason}, loc = loc)
+}
+
+@(test)
+test_keytip_level_no_callback_records_nothing :: proc(t: ^testing.T) {
+	sync.mutex_guard(&sdl_test_mu)
+	a: KL_App
+	h: Host
+	ok := kl_setup(t, &h, &a)
+	if !ok { return }
+	defer kl_destroy(&h, &a)
+	defer free_all(context.temp_allocator)
+
+	kl_alt(&h)
+	kl_press(&h, sdl.K_N)
+	kl_press(&h, sdl.K_S)
+	kl_press(&h, sdl.K_H)
+	testing.expect_value(t, h.keytips.level_event_len, 0)
+	// As in #322, the list stays open when its level is left.
+	kl_press(&h, sdl.K_ESCAPE)
+	testing.expect_value(t, h.keytips.level, KL_INSERT)
+	testing.expect(t, a.shapes_open)
+	_, listed := dagda.find(h.frame, KL_RECT)
+	testing.expect(t, listed)
+	testing.expect_value(t, h.keytips.level_event_len, 0)
+}
+
+@(test)
+test_keytip_level_callback_hears_every_change :: proc(t: ^testing.T) {
+	sync.mutex_guard(&sdl_test_mu)
+	a: KL_App
+	h: Host
+	ok := kl_setup(t, &h, &a)
+	if !ok { return }
+	defer kl_destroy(&h, &a)
+	defer free_all(context.temp_allocator)
+	h.app.on_key_tip_level = kl_on_level
+	testing.expect_value(t, a.built_level, KEY_TIP_LEVEL_NONE)
+
+	kl_alt(&h)
+	kl_expect_event(t, &a, 0, KEY_TIP_LEVEL_NONE, 0, .Entered)
+	kl_press(&h, sdl.K_N)
+	kl_expect_event(t, &a, 1, 0, KL_INSERT, .Opened)
+	// The rebuild after a tip that opens a level already builds that level.
+	testing.expect_value(t, a.built_level, KL_INSERT)
+	// Typing and removing a key of a tip does not change the level.
+	kl_press(&h, sdl.K_S)
+	kl_press(&h, sdl.K_BACKSPACE)
+	testing.expect_value(t, len(a.level_events), 2)
+	kl_press(&h, sdl.K_S)
+	kl_press(&h, sdl.K_H)
+	kl_expect_event(t, &a, 2, KL_INSERT, KL_SHAPE_LIST, .Opened)
+	testing.expect(t, a.shapes_open)
+	testing.expect_value(t, a.built_level, KL_SHAPE_LIST)
+
+	// Escape steps back from the list's level: the app closes the list and
+	// the frame it rebuilds no longer has it.
+	kl_press(&h, sdl.K_ESCAPE)
+	kl_expect_event(t, &a, 3, KL_SHAPE_LIST, KL_INSERT, .Stepped_Back)
+	testing.expect(t, !a.shapes_open)
+	_, listed := dagda.find(h.frame, KL_RECT)
+	testing.expect(t, !listed)
+	testing.expect_value(t, a.built_level, KL_INSERT)
+	kl_press(&h, sdl.K_ESCAPE)
+	kl_expect_event(t, &a, 4, KL_INSERT, 0, .Stepped_Back)
+	kl_press(&h, sdl.K_ESCAPE)
+	kl_expect_event(t, &a, 5, 0, KEY_TIP_LEVEL_NONE, .Left)
+	testing.expect_value(t, len(a.level_events), 6)
+	for o in a.level_origins {
+		testing.expect_value(t, o, Action_Origin.Local)
+	}
+
+	// A tip without opens leaves from its level after its target runs.
+	kl_alt(&h)
+	kl_press(&h, sdl.K_N)
+	kl_press(&h, sdl.K_P)
+	kl_expect_event(t, &a, 8, KL_INSERT, KEY_TIP_LEVEL_NONE, .Left)
+	testing.expect_value(t, a.invoked[len(a.invoked) - 1], KL_PICTURE)
+
+	// A click and losing focus leave from the list's level, and close it.
+	clear(&a.level_events)
+	kl_alt(&h)
+	kl_press(&h, sdl.K_N)
+	kl_press(&h, sdl.K_S)
+	kl_press(&h, sdl.K_H)
+	testing.expect(t, a.shapes_open)
+	click: sdl.Event
+	click.type = .MOUSE_BUTTON_DOWN
+	click.button.button = 1
+	click.button.down = true
+	click.button.x, click.button.y = 400, 220
+	_ = kl_event(&h, click)
+	testing.expect(t, !h.keytips.active)
+	kl_expect_event(t, &a, len(a.level_events) - 1, KL_SHAPE_LIST, KEY_TIP_LEVEL_NONE, .Left)
+	testing.expect(t, !a.shapes_open)
+	_, listed = dagda.find(h.frame, KL_RECT)
+	testing.expect(t, !listed)
+	click.type = .MOUSE_BUTTON_UP
+	click.button.down = false
+	_ = kl_event(&h, click)
+
+	kl_alt(&h)
+	kl_press(&h, sdl.K_N)
+	kl_press(&h, sdl.K_S)
+	kl_press(&h, sdl.K_H)
+	testing.expect(t, a.shapes_open)
+	lost: sdl.Event
+	lost.type = .WINDOW_FOCUS_LOST
+	_ = kl_event(&h, lost)
+	testing.expect(t, !h.keytips.active)
+	testing.expect(t, !a.shapes_open)
+	kl_expect_event(t, &a, len(a.level_events) - 1, KL_SHAPE_LIST, KEY_TIP_LEVEL_NONE, .Left)
+}
+
+@(test)
+test_keytip_level_driver_step_rebuilds_before_reply :: proc(t: ^testing.T) {
+	sync.mutex_guard(&sdl_test_mu)
+	a: KL_App
+	h: Host
+	ok := kl_setup(t, &h, &a)
+	if !ok { return }
+	defer kl_destroy(&h, &a)
+	defer free_all(context.temp_allocator)
+	h.app.on_key_tip_level = kl_on_level
+
+	r1, _ := kl_op(&h, host_hint_type_op, `{"op":"hint-type","open":true,"keys":"NSH"}`)
+	defer delete(r1)
+	testing.expect(t, strings.contains(r1, `"level":3`), r1)
+	kl_expect_event(t, &a, 0, KEY_TIP_LEVEL_NONE, 0, .Entered)
+	kl_expect_event(t, &a, 1, 0, KL_INSERT, .Opened)
+	kl_expect_event(t, &a, 2, KL_INSERT, KL_SHAPE_LIST, .Opened)
+	testing.expect(t, a.shapes_open)
+
+	// Step back: the app is told and rebuilds inside the op, so the frame the
+	// next command sees has no list, without a rebuild by the caller.
+	r2, applied := kl_op(&h, host_hint_type_op, `{"op":"hint-type","step":"back"}`)
+	defer delete(r2)
+	testing.expect(t, !applied)
+	testing.expect(t, strings.contains(r2, `"level":2`), r2)
+	kl_expect_event(t, &a, 3, KL_SHAPE_LIST, KL_INSERT, .Stepped_Back)
+	testing.expect(t, !a.shapes_open)
+	_, listed := dagda.find(h.frame, KL_RECT)
+	testing.expect(t, !listed)
+	_, in_driver := dagda.find(host_driver_frame(&h)^, KL_RECT)
+	testing.expect(t, !in_driver)
+
+	r3, _ := kl_op(&h, host_hint_type_op, `{"op":"hint-type","keys":"SH"}`)
+	defer delete(r3)
+	testing.expect(t, a.shapes_open)
+	r4, _ := kl_op(&h, host_hint_type_op, `{"op":"hint-type","step":"cancel"}`)
+	defer delete(r4)
+	testing.expect(t, strings.contains(r4, `"active":false`), r4)
+	kl_expect_event(t, &a, len(a.level_events) - 1, KL_SHAPE_LIST, KEY_TIP_LEVEL_NONE, .Left)
+	testing.expect(t, !a.shapes_open)
+	_, listed = dagda.find(h.frame, KL_RECT)
+	testing.expect(t, !listed)
+	for o in a.level_origins {
+		testing.expect_value(t, o, Action_Origin.Driver)
+	}
 }

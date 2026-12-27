@@ -140,10 +140,9 @@ fs_app_on_fullscreen :: proc(ctx: rawptr, fullscreen: bool) -> bool {
 }
 
 @(private = "file")
-fs_setup_mock_host :: proc(t: ^testing.T, state: ^FS_App_State, accept_set, sync_apply: bool) -> Host {
+fs_setup_mock_host :: proc(t: ^testing.T, h: ^Host, state: ^FS_App_State, accept_set, sync_apply: bool) {
 	mock_fs = {accept_set = accept_set, sync_apply = sync_apply}
 	state^ = {slide = 3, rebuild_on_cb = true}
-	h: Host
 	h.viewport = {width = 320, height = 180}
 	h.app = {
 		user_data     = state,
@@ -155,9 +154,8 @@ fs_setup_mock_host :: proc(t: ^testing.T, state: ^FS_App_State, accept_set, sync
 		set       = mock_fs_set,
 		is_active = mock_fs_is_active,
 	}
-	testing.expect(t, host_rebuild_frame(&h))
+	testing.expect(t, host_rebuild_frame(h))
 	state.builds = 0
-	return h
 }
 
 // Asynchronous compositor: requesting fullscreen does NOT trigger on_fullscreen
@@ -166,7 +164,8 @@ fs_setup_mock_host :: proc(t: ^testing.T, state: ^FS_App_State, accept_set, sync
 @(test)
 test_fullscreen_async_pending_active_and_no_reissue_on_rebuild :: proc(t: ^testing.T) {
 	state: FS_App_State
-	h := fs_setup_mock_host(t, &state, accept_set = true, sync_apply = false)
+	h: Host
+	fs_setup_mock_host(t, &h, &state, accept_set = true, sync_apply = false)
 	defer {
 		dagda.frame_destroy(&h.driver_frame)
 		dagda.frame_destroy(&h.frame)
@@ -246,7 +245,8 @@ test_fullscreen_rapid_reversals_last_request_wins :: proc(t: ^testing.T) {
 	// 1. Rapid Present (true) -> Escape (false) while enter is still pending.
 	{
 		state: FS_App_State
-		h := fs_setup_mock_host(t, &state, accept_set = true, sync_apply = false)
+		h: Host
+		fs_setup_mock_host(t, &h, &state, accept_set = true, sync_apply = false)
 		defer {
 			dagda.frame_destroy(&h.driver_frame)
 			dagda.frame_destroy(&h.frame)
@@ -296,7 +296,8 @@ test_fullscreen_rapid_reversals_last_request_wins :: proc(t: ^testing.T) {
 	// 2. Rapid Escape (false) -> Present (true) while leave is still pending.
 	{
 		state: FS_App_State
-		h := fs_setup_mock_host(t, &state, accept_set = true, sync_apply = false)
+		h: Host
+		fs_setup_mock_host(t, &h, &state, accept_set = true, sync_apply = false)
 		defer {
 			dagda.frame_destroy(&h.driver_frame)
 			dagda.frame_destroy(&h.frame)
@@ -378,7 +379,8 @@ test_fullscreen_rapid_reversals_last_request_wins :: proc(t: ^testing.T) {
 		}
 
 		state: FS_App_State
-		h := fs_setup_mock_host(t, &state, accept_set = true, sync_apply = false)
+		h: Host
+		fs_setup_mock_host(t, &h, &state, accept_set = true, sync_apply = false)
 		h.fullscreen_ops = {set = soc_set, is_active = soc_is_active}
 		defer {
 			dagda.frame_destroy(&h.driver_frame)
@@ -427,7 +429,8 @@ test_fullscreen_rapid_reversals_last_request_wins :: proc(t: ^testing.T) {
 	//    the final enter (true) so the last request wins.
 	{
 		state: FS_App_State
-		h := fs_setup_mock_host(t, &state, accept_set = true, sync_apply = false)
+		h: Host
+		fs_setup_mock_host(t, &h, &state, accept_set = true, sync_apply = false)
 		defer {
 			dagda.frame_destroy(&h.driver_frame)
 			dagda.frame_destroy(&h.frame)
@@ -472,7 +475,8 @@ test_fullscreen_rapid_reversals_last_request_wins :: proc(t: ^testing.T) {
 @(test)
 test_fullscreen_escape_after_delayed_enter_and_leave :: proc(t: ^testing.T) {
 	state: FS_App_State
-	h := fs_setup_mock_host(t, &state, accept_set = true, sync_apply = false)
+	h: Host
+	fs_setup_mock_host(t, &h, &state, accept_set = true, sync_apply = false)
 	defer {
 		dagda.frame_destroy(&h.driver_frame)
 		dagda.frame_destroy(&h.frame)
@@ -505,7 +509,8 @@ test_fullscreen_declined_and_compositor_initiated :: proc(t: ^testing.T) {
 	// Case 1: SDL rejects SetWindowFullscreen (returns false).
 	{
 		state: FS_App_State
-		h := fs_setup_mock_host(t, &state, accept_set = false, sync_apply = false)
+		h: Host
+		fs_setup_mock_host(t, &h, &state, accept_set = false, sync_apply = false)
 		defer {
 			dagda.frame_destroy(&h.driver_frame)
 			dagda.frame_destroy(&h.frame)
@@ -523,7 +528,8 @@ test_fullscreen_declined_and_compositor_initiated :: proc(t: ^testing.T) {
 	// Case 2: Compositor ignores request, then later toggles fullscreen externally.
 	{
 		state: FS_App_State
-		h := fs_setup_mock_host(t, &state, accept_set = true, sync_apply = false)
+		h: Host
+		fs_setup_mock_host(t, &h, &state, accept_set = true, sync_apply = false)
 		defer {
 			dagda.frame_destroy(&h.driver_frame)
 			dagda.frame_destroy(&h.frame)
@@ -558,7 +564,8 @@ test_fullscreen_declined_and_compositor_initiated :: proc(t: ^testing.T) {
 @(test)
 test_fullscreen_synchronous_backend_is_idempotent :: proc(t: ^testing.T) {
 	state: FS_App_State
-	h := fs_setup_mock_host(t, &state, accept_set = true, sync_apply = true)
+	h: Host
+	fs_setup_mock_host(t, &h, &state, accept_set = true, sync_apply = true)
 	defer {
 		dagda.frame_destroy(&h.driver_frame)
 		dagda.frame_destroy(&h.frame)
