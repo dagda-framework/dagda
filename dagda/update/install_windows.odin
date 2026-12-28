@@ -4,26 +4,11 @@ package update
 import "core:os"
 import "core:strings"
 
-// The installer list the packager's Inno Setup script writes beside the
-// installed executable (scripts/dagda_package/windows.py). Its presence is
-// how a copy installed by setup.exe differs from a portable unzipped one.
+// The installer list a Dagda setup.exe writes beside the installed
+// executable (dagda/installer). Its presence is how a copy installed by
+// setup.exe differs from a portable unzipped one.
 @(private)
 INSTALLED_FILES_LIST :: ".dagda-installed-files"
-
-// HELPER_SCRIPT installs an Inno Setup setup.exe. It runs after the app
-// exits: it waits for the old process, runs the installer silently (Inno
-// Setup reuses the previous install folder, found by the app's
-// windows.app_id), removes the download folder and, when asked, starts the
-// installed app. Every value arrives in an environment variable, so nothing
-// is parsed as PowerShell code. A Dagda setup.exe needs none of this: it
-// waits, installs, cleans up and relaunches itself (install_dagda_setup).
-// This helper goes away with Inno Setup support (#429).
-@(private)
-HELPER_SCRIPT :: "$ErrorActionPreference='Continue'; " +
-	"try { Wait-Process -Id ([int]$env:DAGDA_UPDATE_PID) -ErrorAction SilentlyContinue } catch {}; " +
-	"$p = Start-Process -FilePath $env:DAGDA_UPDATE_INSTALLER -ArgumentList '/VERYSILENT','/SUPPRESSMSGBOXES','/NORESTART' -Wait -PassThru; " +
-	"if ($env:DAGDA_UPDATE_DIR) { Remove-Item -LiteralPath $env:DAGDA_UPDATE_DIR -Recurse -Force -ErrorAction SilentlyContinue }; " +
-	"if ($env:DAGDA_UPDATE_RELAUNCH -eq '1' -and $p.ExitCode -eq 0) { Start-Process -FilePath $env:DAGDA_UPDATE_EXE }"
 
 @(private)
 detect_install_path :: proc(allocator := context.allocator) -> (path: string, why: string, ok: bool) {
@@ -35,11 +20,12 @@ detect_install_path :: proc(allocator := context.allocator) -> (path: string, wh
 }
 
 // platform_install (Windows): an installed copy cannot replace its own
-// running executable, so the installer runs after this process exits. A
-// Dagda setup.exe is started directly with --wait-pid; any other installer
-// (Inno Setup) goes through the PowerShell helper. The installer starts
-// whether or not relaunch is set; only the final start of the app depends on
-// it.
+// running executable, so the installer runs after this process exits. The
+// update must be a Dagda setup.exe, started directly with --wait-pid; it
+// starts whether or not relaunch is set, and only the final start of the app
+// depends on it. A Dagda setup.exe also takes over an Inno Setup install of
+// the same app (#428), so an app first installed with Inno updates the same
+// way.
 @(private)
 platform_install :: proc(u: ^Updater, artifact, target, version: string, relaunch: bool) -> Install_Result {
 	dir := os.dir(target)
@@ -54,27 +40,11 @@ platform_install :: proc(u: ^Updater, artifact, target, version: string, relaunc
 	switch windows_artifact_kind(artifact) {
 	case .Not_PE:
 		return {err = .Install_Failed, detail = "the update is not a Windows installer"}
-	case .Dagda_Setup:
-		return install_dagda_setup(artifact, target, work_dir, relaunch, relaunch_argv(u))
 	case .Other_PE:
+		return {err = .Install_Failed, detail = "the update is not a Dagda setup.exe (build it with dagda-package.py windows)"}
+	case .Dagda_Setup:
 	}
-	root, _ := os.lookup_env("SystemRoot", context.temp_allocator)
-	if len(root) == 0 {
-		root = "C:\\Windows"
-	}
-	ps := strings.concatenate({root, "\\System32\\WindowsPowerShell\\v1.0\\powershell.exe"}, context.temp_allocator)
-	env := environ_with(context.temp_allocator, {
-		strings.concatenate({"DAGDA_UPDATE_PID=", i64_text(i64(os.get_pid()), context.temp_allocator)}, context.temp_allocator),
-		strings.concatenate({"DAGDA_UPDATE_INSTALLER=", artifact}, context.temp_allocator),
-		strings.concatenate({"DAGDA_UPDATE_EXE=", target}, context.temp_allocator),
-		strings.concatenate({"DAGDA_UPDATE_DIR=", work_dir}, context.temp_allocator),
-		strings.concatenate({"DAGDA_UPDATE_RELAUNCH=", relaunch ? "1" : "0"}, context.temp_allocator),
-	})
-	argv := []string{ps, "-NoProfile", "-NonInteractive", "-WindowStyle", "Hidden", "-ExecutionPolicy", "Bypass", "-Command", HELPER_SCRIPT}
-	if _, err := os.process_start({command = argv, env = env}); err != nil {
-		return {err = .Install_Failed, detail = "cannot start the installer helper"}
-	}
-	return {keep_download_dir = true}
+	return install_dagda_setup(artifact, target, work_dir, relaunch, relaunch_argv(u))
 }
 
 // install_dagda_setup starts a Dagda setup.exe with no shell in between:

@@ -114,6 +114,7 @@ DBus_API :: struct {
 	connection_unref:                     proc "c" (conn: rawptr),
 	connection_flush:                     proc "c" (conn: rawptr),
 	connection_read_write:                proc "c" (conn: rawptr, timeout_ms: c.int) -> DBus_Bool,
+	connection_get_unix_fd:               proc "c" (conn: rawptr, fd: ^c.int) -> DBus_Bool, // optional
 	connection_dispatch:                  proc "c" (conn: rawptr) -> DBus_Dispatch_Status,
 	connection_send:                      proc "c" (conn: rawptr, msg: rawptr, serial: ^u32) -> DBus_Bool,
 	connection_send_with_reply_and_block: proc "c" (conn: rawptr, msg: rawptr, timeout_ms: c.int, err: ^DBus_Error) -> rawptr,
@@ -282,6 +283,8 @@ dbus_load_api :: proc(api: ^DBus_API) -> bool {
 	ok = ok && load_sym(lib, "dbus_connection_unref", &api.connection_unref)
 	ok = ok && load_sym(lib, "dbus_connection_flush", &api.connection_flush)
 	ok = ok && load_sym(lib, "dbus_connection_read_write", &api.connection_read_write)
+	// Optional: without it the loop polls the bus every 16 ms.
+	_ = load_sym(lib, "dbus_connection_get_unix_fd", &api.connection_get_unix_fd)
 	ok = ok && load_sym(lib, "dbus_connection_dispatch", &api.connection_dispatch)
 	ok = ok && load_sym(lib, "dbus_connection_send", &api.connection_send)
 	ok = ok && load_sym(lib, "dbus_connection_send_with_reply_and_block", &api.connection_send_with_reply_and_block)
@@ -1870,7 +1873,23 @@ a11y_destroy :: proc(h: ^Host) {
 // the adapter. This adapter receives requests off the host thread and polls for them on every pass.
 @(private = "package")
 a11y_needs_fast_poll :: proc(h: ^Host) -> bool {
-	return h.a11y.active
+	_, has_fd := a11y_wait_fd(h)
+	return h.a11y.active && !has_fd
+}
+
+// a11y_wait_fd is the accessibility bus socket. The loop waits on it
+// (through the driver waker) instead of polling the bus every 16 ms: a11y_poll
+// reads and dispatches everything already received, so the next message
+// makes the socket readable.
+@(private = "package")
+a11y_wait_fd :: proc(h: ^Host) -> (fd: i32, ok: bool) {
+	if !h.a11y.active || h.a11y.conn == nil || h.a11y.api.connection_get_unix_fd == nil {
+		return -1, false
+	}
+	if h.a11y.api.connection_get_unix_fd(h.a11y.conn, &fd) == 0 || fd < 0 {
+		return -1, false
+	}
+	return fd, true
 }
 
 // a11y_is_wake_event: only the macOS adapter posts wake events.

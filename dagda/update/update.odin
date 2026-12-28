@@ -110,8 +110,7 @@ Config :: struct {
 	max_manifest_bytes:  i64, // 0 means 256 KiB
 	max_artifact_bytes:  i64, // 0 means 2 GiB
 	// Arguments the relaunched app gets; nil means this process's own
-	// (os.args[1:]). On Windows a Dagda setup.exe passes them on; an Inno
-	// Setup installer's helper starts the app without arguments.
+	// (os.args[1:]). On Windows the Dagda setup.exe passes them on.
 	relaunch_args:       []string,
 	on_change:           Change_Handler,
 	user_data:           rawptr,

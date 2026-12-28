@@ -8,8 +8,9 @@ import "core:thread"
 
 // A Waker lets the host loop sleep until a driver socket needs it instead of
 // polling every 16 ms: a thread waits in poll() on the sockets server_poll
-// would service (a new connection, a request, room for a pending reply) and
-// calls wake once, then waits until the host thread arms it again.
+// would service (a new connection, a request, room for a pending reply), and
+// any other sockets the host passes, and calls wake once, then waits until
+// the host thread arms it again.
 //
 // The host thread calls waker_arm before each wait, after server_poll, with
 // the server's current sockets. A changed set or a disarmed waker writes one
@@ -59,16 +60,20 @@ waker_start :: proc(w: ^Waker, wake: proc "contextless" ()) -> bool {
 	return true
 }
 
-// waker_arm publishes the sockets srv waits on and reports whether the
-// waker is live. False (never started, or its thread failed) means nothing
-// will wake the loop for the driver, so the caller must poll. Host thread
-// only.
-waker_arm :: proc(w: ^Waker, srv: ^Server) -> bool {
+// waker_arm publishes the sockets srv waits on (srv may be nil), plus
+// extra (other sockets the host services each pass, such as the
+// accessibility bus), and reports whether the waker is live. False (never
+// started, or its thread failed) means nothing will wake the loop for
+// them, so the caller must poll. Host thread only.
+waker_arm :: proc(w: ^Waker, srv: ^Server, extra: []Socket_Poll_Request = nil) -> bool {
 	if !w.active || sync.atomic_load(&w.failed) {
 		return false
 	}
 	clear(&w.scratch)
-	server_wait_requests(srv, &w.scratch)
+	if srv != nil && srv.active {
+		server_wait_requests(srv, &w.scratch)
+	}
+	append(&w.scratch, ..extra)
 	sync.mutex_lock(&w.mutex)
 	same := w.armed && len(w.set) == len(w.scratch)
 	if same {
@@ -125,6 +130,13 @@ waker_events :: proc(req: Socket_Poll_Request) -> posix.Poll_Event {
 	return ev
 }
 
+// waker_test_fail_poll makes the thread's next poll() count as failed, so a
+// test can reach the fallback a real poll() error takes.
+when ODIN_TEST {
+	@(private = "package")
+	waker_test_fail_poll: bool
+}
+
 @(private = "file")
 waker_main :: proc(t: ^thread.Thread) {
 	w := (^Waker)(t.data)
@@ -145,8 +157,12 @@ waker_main :: proc(t: ^thread.Thread) {
 		sync.mutex_unlock(&w.mutex)
 
 		n := posix.poll(raw_data(pfds), posix.nfds_t(len(pfds)), -1)
-		if n < 0 {
-			if posix.errno() == .EINTR {
+		forced := false
+		when ODIN_TEST {
+			forced = sync.atomic_load(&waker_test_fail_poll)
+		}
+		if n < 0 || forced {
+			if !forced && posix.errno() == .EINTR {
 				continue
 			}
 			sync.atomic_store(&w.failed, true)

@@ -5,7 +5,7 @@ import "core:testing"
 
 @(test)
 test_parse_stub_args_native_and_inno_aliases :: proc(t: ^testing.T) {
-	// Inno Setup flags as used by dagda/update and windows_clean_host.ps1
+	// Inno Setup flags, as deployment scripts for the earlier Inno installers and windows_clean_host.ps1 pass them
 	inno_argv := []string{
 		"/VERYSILENT",
 		"/SUPPRESSMSGBOXES",

@@ -10,7 +10,7 @@ import "dagda:dagda/installer"
 Windows_Artifact :: enum {
 	Not_PE,
 	Dagda_Setup, // a Dagda setup.exe: PE + archive + DAGDASETUP footer
-	Other_PE,    // any other installer, such as an Inno Setup setup.exe
+	Other_PE,    // any other executable; not installable as an update
 }
 
 // windows_artifact_kind tells a Dagda setup.exe from another installer by the

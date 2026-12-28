@@ -5496,6 +5496,7 @@ run :: proc(app: App, opts: Run_Options = {}) -> int {
 	// Wakes the loop when a driver socket needs it, so the loop need not
 	// poll the sockets every 16 ms.
 	driver_waker: driver.Waker
+	driver_waker_tried: bool // started for the driver or the a11y bus
 	// Registered on every run, like the view ops, so a script's driver steps
 	// can see and answer dialogs (#191) as a socket client can. run_multi
 	// registers the same list (host_register_window_ops + app-scope ops).
@@ -5547,6 +5548,7 @@ run :: proc(app: App, opts: Run_Options = {}) -> int {
 		}
 		defer driver.server_stop(&srv)
 		if srv.active {
+			driver_waker_tried = true
 			_ = driver.waker_start(&driver_waker, host_wake)
 		}
 		// Declared after server_stop, so it runs first, while the sockets are open.
@@ -5670,8 +5672,26 @@ run :: proc(app: App, opts: Run_Options = {}) -> int {
 		eff_wait_ms = present_pace_wait_ms(&h, eff_wait_ms)
 		poll_wait_ms := h.clock.driven ? eff_wait_ms : appearance_wait_ms(&h, now, video_driver, image_anim_wait_ms(&h, now, host_clock_wait_ms(&h, now, keymap_wait_ms(&h, now, tooltip_wait_ms(&h.tooltip, now, caret_wait_ms(&h.caret_blink, now, eff_wait_ms, h.text_edit.focused))))))
 		when DRIVER_ENABLED {
-			if srv.active && !driver.waker_arm(&driver_waker, &srv) {
-				poll_wait_ms = min(poll_wait_ms, 16) // nothing wakes the loop for the driver
+			// The waker also watches the a11y bus, so an idle loop with a
+			// screen reader's bus connected sleeps instead of polling it.
+			wait_extra: [1]driver.Socket_Poll_Request
+			extra := wait_extra[:0]
+			if fd, ok := a11y_wait_fd(&h); ok {
+				wait_extra[0] = {fd = driver.Socket_Handle(fd), want_read = true}
+				extra = wait_extra[:]
+			}
+			if srv.active || len(extra) > 0 {
+				if !driver_waker_tried {
+					driver_waker_tried = true
+					_ = driver.waker_start(&driver_waker, host_wake)
+				}
+				if !driver.waker_arm(&driver_waker, &srv, extra) {
+					poll_wait_ms = min(poll_wait_ms, 16) // nothing wakes the loop for these sockets
+				}
+			}
+		} else {
+			if _, ok := a11y_wait_fd(&h); ok {
+				poll_wait_ms = min(poll_wait_ms, 16)
 			}
 		}
 		if sdl.WaitEventTimeout(&ev, poll_wait_ms) {

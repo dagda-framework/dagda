@@ -11,7 +11,7 @@ waker_start :: proc(w: ^Waker, wake: proc "contextless" ()) -> bool {
 	return false
 }
 
-waker_arm :: proc(w: ^Waker, srv: ^Server) -> bool {
+waker_arm :: proc(w: ^Waker, srv: ^Server, extra: []Socket_Poll_Request = nil) -> bool {
 	return false
 }
 
