@@ -58,15 +58,6 @@ Dashboard_State :: struct {
 	show_chart:     bool,
 	hovered_row:    int, // -1 if none
 	hover_dirty:    bool,
-	// hover_style: rows carry a hover_fill that the host applies while drawing
-	// (the framework's own hover style, as iced's rows are buttons that follow
-	// their hover status), so a hover needs no rebuild. Otherwise the app
-	// stores the hovered row and rebuilds the frame. BENCH_HOVER=style|rebuild.
-	hover_style:    bool,
-	// Set in run_dashboard_app: a hover in rebuild mode asks the host for a
-	// rebuild, as an app that stores hover state must.
-	rebuild:        sdlhost.Rebuild_Handle,
-	has_rebuild:    bool,
 	status_buf:     [96]u8,
 	menu_opts:      [MENU_OPTS]dagda.Dropdown_Option,
 	dropdowns:      [1]dagda.Dropdown,
@@ -285,30 +276,24 @@ dash_canvas :: proc(user_data: rawptr) -> dagda.Canvas {
 		ry := f32(r) * ROW_HEIGHT
 		base_id := dagda.Object_Id(u64(ROW_ID_BASE) + u64(r) * ROW_ID_STRIDE)
 
-		is_hov := !d.hover_style && r == d.hovered_row
+		is_hov := (r == d.hovered_row)
 		append(&d.elements, dagda.Canvas_Element{
 			info   = {id = base_id, role = "table.row"},
 			kind   = .Rectangle,
 			bounds = {0, ry, row_w, ROW_HEIGHT - 2},
 		})
-		HOVER_FILL :: dagda.Color{58, 72, 98, 255}
 		bg_color: dagda.Color
 		if is_hov {
-			bg_color = HOVER_FILL
+			bg_color = {58, 72, 98, 255}
 		} else if r % 2 == 0 {
 			bg_color = {30, 34, 42, 255}
 		} else {
 			bg_color = {25, 28, 35, 255}
 		}
-		g := sdlhost.Graphic{
+		append(&d.graphics, sdlhost.Graphic{
 			id   = base_id,
 			fill = bg_color,
-		}
-		if d.hover_style {
-			g.state_of = base_id
-			g.hover_fill = HOVER_FILL
-		}
-		append(&d.graphics, g)
+		})
 		append(&d.child_ids, base_id)
 		append(&d.hover_targets, base_id)
 
@@ -405,12 +390,7 @@ dash_hover :: proc(user_data: rawptr, ev: sdlhost.Hover_Event) {
 		return
 	}
 	d.hovered_row = next
-	if !d.hover_style {
-		d.hover_dirty = true
-		if d.has_rebuild {
-			_ = sdlhost.request_rebuild(d.rebuild)
-		}
-	}
+	d.hover_dirty = true
 }
 
 dash_dropdown :: proc(user_data: rawptr, c: sdlhost.Dropdown_Choice) -> sdlhost.Dropdown_Result {
@@ -608,11 +588,10 @@ send_escape :: proc(h: ^sdlhost.Host) {
 	_, _, _ = sdlhost.host_dispatch_key_event(h, &ev)
 }
 
-run_dashboard :: proc(row_count: int, virtualized: bool, samples: int, full_suite: bool, hover_only := false) {
+run_dashboard :: proc(row_count: int, virtualized: bool, samples: int, full_suite: bool) {
 	d: Dashboard_State
 	dash_init(&d, row_count, virtualized)
 	defer dash_destroy(&d)
-	d.hover_style = os.get_env("BENCH_HOVER", context.temp_allocator) == "style"
 
 	app := sdlhost.App{
 		title       = "Dagda gui-bench Dashboard",
@@ -647,7 +626,7 @@ run_dashboard :: proc(row_count: int, virtualized: bool, samples: int, full_suit
 	renderer_name := string(sdl.GetRendererName(h.renderer))
 	fmt.printf("meta,renderer=%s,rows=%d,virtual=%v,elements=%d\n", renderer_name, row_count, virtualized, len(h.frame.elements))
 
-	if full_suite || hover_only {
+	if full_suite {
 		// 1. Row hover latency
 		for i in -5 ..< samples {
 			row_idx := (i + 5) % min(row_count, 12)
@@ -655,25 +634,20 @@ run_dashboard :: proc(row_count: int, virtualized: bool, samples: int, full_suit
 			d.hover_dirty = false
 			start := time.tick_now()
 			send_mouse_move(&h, d.table_vp.x + 120, target_y)
-			moved := time.tick_since(start)
 			if d.hover_dirty {
 				if !sdlhost.host_rebuild_frame(&h) {
 					panic("hover rebuild failed")
 				}
 			}
-			rebuilt := time.tick_since(start)
 			if !sdlhost.host_render(&h) {
 				panic("hover render failed")
 			}
 			elapsed := time.tick_since(start)
 			if i >= 0 {
 				fmt.printf("sample,row_hover_%d,%d,%d\n", row_count, i, i64(elapsed))
-				fmt.printf("split,row_hover_%d,%d,move=%d,rebuild=%d,render=%d\n", row_count, i, i64(moved), i64(rebuilt - moved), i64(elapsed - rebuilt))
 			}
 		}
 
-	}
-	if full_suite {
 		// 2. Menu open latency
 		for i in -5 ..< samples {
 			start := time.tick_now()
@@ -789,41 +763,9 @@ run_scroll_1m :: proc(frames: int) {
 	fmt.printf("rss,%d\n", rss)
 }
 
-// run_dashboard_app runs the 3,000-row dashboard through sdlhost.run, the
-// path a real app takes (dirty-region repaint, vsync pacing, driver), so a
-// harness can drive it over the socket (--socket PATH) and read each frame's
-// timings from the perf op. BENCH_HOVER=style|rebuild as above.
-run_dashboard_app :: proc(row_count: int, args: []string) -> int {
-	d: Dashboard_State
-	dash_init(&d, row_count, false)
-	defer dash_destroy(&d)
-	d.hover_style = os.get_env("BENCH_HOVER", context.temp_allocator) == "style"
-	opts, ok := sdlhost.parse_cli_args(args)
-	if !ok {
-		fmt.eprintln("usage: gui-bench dashboard-3000-app [--socket <path>]")
-		return 2
-	}
-	app := sdlhost.App{
-		title       = "Dagda gui-bench Dashboard",
-		width       = i32(WIN_W),
-		height      = i32(WIN_H),
-		user_data   = &d,
-		canvas      = dash_canvas,
-		handle      = dash_handle,
-		on_hover    = dash_hover,
-		on_dropdown = dash_dropdown,
-		dropdowns   = d.dropdowns[:],
-		on_ready    = proc(user_data: rawptr, handle: sdlhost.Rebuild_Handle) {
-			d := (^Dashboard_State)(user_data)
-			d.rebuild, d.has_rebuild = handle, true
-		},
-	}
-	return sdlhost.run(app, opts)
-}
-
 main :: proc() {
 	if len(os.args) < 2 {
-		fmt.eprintln("usage: gui-bench <dashboard-30|dashboard-3000|dashboard-3000-hover|dashboard-3000-virtual|scroll-1m> [samples]")
+		fmt.eprintln("usage: gui-bench <dashboard-30|dashboard-3000|dashboard-3000-virtual|scroll-1m> [samples]")
 		os.exit(2)
 	}
 	mode := os.args[1]
@@ -846,10 +788,6 @@ main :: proc() {
 		run_dashboard(3000, false, samples, false)
 	case "dashboard-3000-virtual":
 		run_dashboard(3000, true, samples, false)
-	case "dashboard-3000-hover":
-		run_dashboard(3000, false, samples, false, hover_only = true)
-	case "dashboard-3000-app":
-		os.exit(run_dashboard_app(3000, os.args[2:]))
 	case "scroll-1m":
 		run_scroll_1m(samples)
 	case:

@@ -1290,15 +1290,6 @@ Host :: struct {
 	frame_el_index_valid: bool,
 	graphics_index:       map[dagda.Object_Id]int,          // lazily built for large graphics tables (> 32)
 	graphics_index_valid: bool,
-	// Facts about the graphics and button style tables that let a frame skip
-	// per-element work (paint_table_facts), found once per rebuild and again
-	// when either table is replaced.
-	table_facts:            Paint_Table_Facts,
-	table_facts_valid:      bool,
-	table_facts_graphics:   rawptr,
-	table_facts_graphics_n: int,
-	table_facts_buttons:    rawptr,
-	table_facts_buttons_n:  int,
 	label_style_index:    map[dagda.Object_Id]int,          // O(1) lookup into label_styles when > 32
 	button_style_index:   map[dagda.Object_Id]int,          // O(1) lookup into button_styles when > 32
 	toggle_buttons:       [dynamic]dagda.Toggle_Button,     // backs frame.toggle_buttons
@@ -1583,7 +1574,6 @@ host_rebuild_frame :: proc(h: ^Host) -> bool {
 	h.frame = frame
 	h.frame_el_index_valid = false
 	h.graphics_index_valid = false
-	h.table_facts_valid = false
 	when dagda.SOURCE_LOCATIONS_ENABLED {
 		h.frame.source_locations = h.app.source_locations
 	}
@@ -1962,14 +1952,9 @@ host_draw_element_at :: proc(
 	output_clip: sdl.Rect,
 	scale_x, scale_y: f32,
 	canvas_clip_px, zoom_clip_px: sdl.Rect,
-	cull: ^Paint_Cull = nil,
 ) {
 	r := h.renderer
 	el_bounds := transition_bounds_of(h, el.info.id, el.bounds)
-	if cull != nil && !(h.popover.has_tail && el_index >= h.popover.tail_start && el_index < h.popover.tail_end) &&
-	   paint_cull_far_outside(cull, el, el_bounds, paint_cull_clip(cull, el, output_clip)) {
-		return
-	}
 	if !prepare_element_paint(h, el, el_index, el_bounds, scale_x, scale_y,
 		output_clip, canvas_clip_px, zoom_clip_px) { return }
 	el_opacity := transition_opacity_of(h, el.info.id)
@@ -2133,7 +2118,6 @@ host_draw_region :: proc(
 	is_partial: bool,
 	scale_x, scale_y: f32,
 	canvas_clip_px, zoom_clip_px: sdl.Rect,
-	only: []int = nil, // element indices to visit, in paint order; nil visits all
 ) {
 	r := h.renderer
 	win_trans := host_material_clears_window_background(h)
@@ -2258,11 +2242,7 @@ host_draw_region :: proc(
 	pop_entering := h.overlay_motion.popover.active && !h.overlay_motion.popover.exiting && h.overlay_motion.popover.alpha < 0.999
 	exit_cursor := 0
 	exit_len := len(h.transitions.exiting_order)
-	cull := paint_cull_begin(h, scale_x, scale_y)
-	visit_n := only != nil ? len(only) : len(h.frame.elements)
-	for visit in 0 ..< visit_n {
-		el_index := only != nil ? only[visit] : visit
-		el := h.frame.elements[el_index]
+	for el, el_index in h.frame.elements {
 		// Merge-walk exiting elements in snap_z_order so they paint behind
 		// live elements declared after them (and always behind an open popover
 		// tail) (#438).
@@ -2298,7 +2278,7 @@ host_draw_region :: proc(
 				if el.info.id == 1 { probe.id1_start = sdl.GetTicksNS() }
 			}
 		}
-		host_draw_element_at(h, el, el_index, output_clip, scale_x, scale_y, canvas_clip_px, zoom_clip_px, &cull)
+		host_draw_element_at(h, el, el_index, output_clip, scale_x, scale_y, canvas_clip_px, zoom_clip_px)
 		when FRAME_PROBE { if probe.active != .None && el.info.id == 1 { probe.id1_ns += sdl.GetTicksNS()-probe.id1_start } }
 	}
 	for exit_cursor < exit_len {
@@ -2351,8 +2331,8 @@ host_save_screenshot :: proc(h: ^Host, path: string) -> bool {
 }
 
 host_render :: proc(h: ^Host, screenshot_path := "") -> bool {
-	ok, draw_ns := host_render_draw(h, screenshot_path)
-	return host_render_submit(h, draw_ns, ok)
+	ok, draw_start := host_render_draw(h, screenshot_path)
+	return host_render_submit(h, draw_start, ok)
 }
 
 // host_render_draw draws the frame into the backbuffer and syncs the window
@@ -2360,8 +2340,8 @@ host_render :: proc(h: ^Host, screenshot_path := "") -> bool {
 // presenting it; host_render_submit presents it. present_pace_present runs
 // them apart to hold back a present while serving events.
 @(private = "package")
-host_render_draw :: proc(h: ^Host, screenshot_path := "") -> (ok: bool, draw_ns: u64) {
-	draw_start := sdl.GetTicksNS()
+host_render_draw :: proc(h: ^Host, screenshot_path := "") -> (ok: bool, draw_start: u64) {
+	draw_start = sdl.GetTicksNS()
 	when FRAME_PROBE { if probe.active != .None { probe.draw_start = draw_start } }
 	title_bar_color_sync(h)
 	material_sync(h)
@@ -2373,15 +2353,11 @@ host_render_draw :: proc(h: ^Host, screenshot_path := "") -> (ok: bool, draw_ns:
 		ok = host_save_screenshot(h, screenshot_path)
 	}
 	h.needs_redraw = false
-	draw_ns = sdl.GetTicksNS() - draw_start
 	return
 }
 
 @(private = "package")
-// draw_ns is how long drawing took. A frame present_pace_present held back
-// is presented later, so the time from the draw to the present includes the
-// wait for the refresh interval; perf reports only the drawing.
-host_render_submit :: proc(h: ^Host, draw_ns: u64, drawn_ok: bool) -> bool {
+host_render_submit :: proc(h: ^Host, draw_start: u64, drawn_ok: bool) -> bool {
 	ok := drawn_ok
 	present_start := sdl.GetTicksNS()
 	when FRAME_PROBE {
@@ -2396,7 +2372,7 @@ host_render_submit :: proc(h: ^Host, draw_ns: u64, drawn_ok: bool) -> bool {
 	if h.present_pace.enabled {
 		h.present_pace.last_ns = present_end
 	}
-	perf_finish_present(h, draw_ns, present_end - present_start)
+	perf_finish_present(h, present_start - draw_start, present_end - present_start)
 	when ODIN_TEST {
 		sync.atomic_add(&test_present_count, 1)
 	}

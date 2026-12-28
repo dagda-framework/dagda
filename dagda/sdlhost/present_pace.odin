@@ -24,7 +24,7 @@ Present_Pace :: struct {
 	enabled: bool, // vsync is on for this window
 	last_ns: u64, // when the last present returned; set by host_render
 	pending: bool, // a frame is drawn but held back from presenting
-	draw_ns: u64, // how long drawing the pending frame took
+	draw_start: u64, // when the pending frame started drawing
 	drawn_ok: bool, // whether drawing the pending frame succeeded
 }
 
@@ -63,14 +63,14 @@ present_pace_hold_ns :: proc(h: ^Host) -> u64 {
 @(private = "package")
 present_pace_present :: proc(h: ^Host) {
 	if h.needs_redraw {
-		h.present_pace.drawn_ok, h.present_pace.draw_ns = host_render_draw(h)
+		h.present_pace.drawn_ok, h.present_pace.draw_start = host_render_draw(h)
 		h.present_pace.pending = true
 	}
 	if !h.present_pace.pending || present_pace_hold_ns(h) > 0 {
 		return
 	}
 	// host_render_submit records when the present returned and clears pending.
-	ok := host_render_submit(h, h.present_pace.draw_ns, h.present_pace.drawn_ok)
+	ok := host_render_submit(h, h.present_pace.draw_start, h.present_pace.drawn_ok)
 	if ok && h.app.on_present != nil {
 		h.app.on_present(h.app.user_data)
 	}

@@ -378,7 +378,7 @@ backdrop_blur_frame_needs_live :: proc(h: ^Host) -> bool {
 	if h == nil || backdrop_blur_should_fallback(h) {
 		return false
 	}
-	if (len(h.app.graphics) > 0 || len(h.button_styles) > 0) && paint_table_facts(h).any_blur {
+	if len(h.app.graphics) > 0 || len(h.button_styles) > 0 {
 		for el in h.frame.elements {
 			if transition_opacity_of(h, el.info.id) <= 0 {
 				continue
