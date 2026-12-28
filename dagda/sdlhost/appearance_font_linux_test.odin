@@ -426,3 +426,37 @@ test_desktop_font_menu_draws_in_desktop_font :: proc(t: ^testing.T) {
 	testing.expect_value(t, desktop_family, "Liberation Mono")
 	testing.expect(t, desktop_w > plain_w + 40, fmt.tprintf("the menu is laid out in the desktop font: %v vs %v", desktop_w, plain_w))
 }
+
+// The appearance poll asks for the Omarchy font once a second; the answer is
+// cached until either fontconfig file changes, appears or disappears.
+@(test)
+test_omarchy_font_cache_follows_file_changes :: proc(t: ^testing.T) {
+	dir, err := os.make_directory_temp("", "dagda-omarchy-cache-*", context.allocator)
+	if !testing.expect(t, err == nil) { return }
+	defer {
+		_ = os.remove_all(dir)
+		delete(dir)
+	}
+	default_path := strings.concatenate({dir, "/50-omarchy.conf"}, context.temp_allocator)
+	user_path := strings.concatenate({dir, "/fonts.conf"}, context.temp_allocator)
+	_ = os.write_entire_file(default_path, transmute([]u8)string(OMARCHY_DEFAULT_CONF))
+
+	expect_family :: proc(t: ^testing.T, default_path, user_path, want: string, loc := #caller_location) {
+		fam, ok := linux_omarchy_font_family_cached(default_path, user_path, context.temp_allocator)
+		testing.expectf(t, ok && fam == want, "family %q (ok %v), want %q", fam, ok, want, loc = loc)
+	}
+	expect_family(t, default_path, user_path, "JetBrainsMono Nerd Font")
+	expect_family(t, default_path, user_path, "JetBrainsMono Nerd Font") // from the cache
+
+	// `omarchy font set` writes fonts.conf, then changes it again.
+	_ = os.write_entire_file(user_path, transmute([]u8)fmt.tprintf(OMARCHY_USER_CONF_TEMPLATE, "Liberation Serif"))
+	expect_family(t, default_path, user_path, "Liberation Serif")
+	_ = os.write_entire_file(user_path, transmute([]u8)fmt.tprintf(OMARCHY_USER_CONF_TEMPLATE, "Liberation Mono"))
+	expect_family(t, default_path, user_path, "Liberation Mono")
+
+	_ = os.remove(user_path)
+	expect_family(t, default_path, user_path, "JetBrainsMono Nerd Font")
+	_ = os.remove(default_path)
+	fam, ok := linux_omarchy_font_family_cached(default_path, user_path, context.temp_allocator)
+	testing.expectf(t, !ok, "no package default is not Omarchy, got %q", fam)
+}

@@ -70,6 +70,21 @@ linux_gsettings_open :: proc() {
 	g.ok = true
 }
 
+// linux_gsettings_interface_string reads a string key of
+// org.gnome.desktop.interface from the long-lived settings, cloned with
+// allocator. ok is false when GSettings, the schema or the key is missing,
+// or the value is empty.
+@(private = "package")
+linux_gsettings_interface_string :: proc(key: cstring, allocator := context.allocator) -> (value: string, ok: bool) {
+	sync.once_do(&linux_gsettings.once, linux_gsettings_open)
+	g := &linux_gsettings
+	if !g.ok || g.iface == nil || g.has(g.iface_schema, key) == 0 { return "", false }
+	cs := g.get_string(g.iface, key)
+	if cs == nil { return "", false }
+	defer g.g_free(rawptr(cs))
+	return linux_clone_nonempty(string(cs), allocator)
+}
+
 @(private = "file")
 linux_query_gsettings :: proc(out: ^dagda.System_Appearance) {
 	sync.once_do(&linux_gsettings.once, linux_gsettings_open)
