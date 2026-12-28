@@ -38,5 +38,9 @@ write_field_style :: proc(b: ^strings.Builder, frame: dagda.Frame, el: dagda.Res
 		key(b, &first, "corner_style")
 		write_json_string(b, "continuous")
 	}
+	if v, has_v := fs.valign.?; has_v {
+		key(b, &first, "valign")
+		write_json_string(b, v == .Top ? "top" : v == .Middle ? "middle" : "bottom")
+	}
 	strings.write_byte(b, '}')
 }

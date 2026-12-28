@@ -958,6 +958,15 @@ jobs:
           SDL_VIDEODRIVER=dummy python3 examples/paragraph-spacing/tests/e2e_paragraph_spacing.py
           SDL_VIDEODRIVER=offscreen python3 examples/paragraph-spacing/tests/e2e_paragraph_spacing.py
 
+      - name: Run the vertical text anchoring acceptance test (#323)
+        env:
+          SDL_AUDIODRIVER: dummy
+        run: |
+          ./scripts/odin.sh check examples/text-anchoring -collection:dagda=. -target:darwin_arm64
+          ./scripts/odin.sh check examples/text-anchoring -collection:dagda=. -target:windows_amd64
+          SDL_VIDEODRIVER=dummy python3 examples/text-anchoring/tests/e2e_text_anchoring.py
+          SDL_VIDEODRIVER=offscreen python3 examples/text-anchoring/tests/e2e_text_anchoring.py
+
       - name: Run the find highlights acceptance test (#291)
         env:
           SDL_AUDIODRIVER: dummy
@@ -1664,6 +1673,7 @@ jobs:
           python3 examples/styled-text/tests/e2e_styled_text.py
           python3 examples/text-spacing/tests/e2e_text_spacing.py
           python3 examples/paragraph-spacing/tests/e2e_paragraph_spacing.py
+          python3 examples/text-anchoring/tests/e2e_text_anchoring.py
           MENUS=1 python3 examples/menu-bar/tests/e2e_menu_bar.py
           python3 examples/toolbar-dropdowns/tests/e2e_toolbar_dropdowns.py
 
