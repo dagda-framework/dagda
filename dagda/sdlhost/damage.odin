@@ -84,6 +84,9 @@ Damage_State :: struct {
 	dirty_mask:        [dynamic]bool,
 	consumed:          [dynamic]bool,
 	dirty_rects:       [dynamic]sdl.Rect,
+	// Indices of the elements that can reach any dirty rect, found once per
+	// partial frame so each rect's pass skips the rest of the frame.
+	candidates:        [dynamic]int,
 	blur_footprints:   [dynamic]sdl.Rect, // expanded blur sampling rects for active live blurred elements (#443)
 
 	has_clip:          bool,
@@ -177,6 +180,7 @@ damage_destroy :: proc(d: ^Damage_State) {
 	delete(d.dirty_mask)
 	delete(d.consumed)
 	delete(d.dirty_rects)
+	delete(d.candidates)
 	delete(d.blur_footprints)
 	d^ = {}
 }
@@ -1914,6 +1918,7 @@ damage_compute_hashes :: proc(
 		}
 	}
 
+	cull := paint_cull_begin(h, scale_x, scale_y)
 	for el, el_index in h.frame.elements {
 		in_pop := h.popover.has_tail && el_index >= h.popover.tail_start && el_index < h.popover.tail_end
 		if in_pop {
@@ -1956,8 +1961,7 @@ damage_compute_hashes :: proc(
 				clip = intersect_sdl_rect(clip, h.frame.has_zoom && el.zoomed ? zoom_clip_px : canvas_clip_px)
 			}
 			if el.has_clip {
-				cr := el.clip_window
-				clip = intersect_sdl_rect(clip, canvas_clip_rect(scale_frect({cr.x, cr.y, cr.width, cr.height}, scale_x, scale_y)))
+				clip = paint_cull_clip(&cull, el, clip)
 			}
 		}
 		if clip.w <= 0 || clip.h <= 0 {
@@ -1965,6 +1969,9 @@ damage_compute_hashes :: proc(
 		}
 
 		el_bounds := transition_bounds_of(h, el.info.id, el.bounds)
+		if !in_pop && paint_cull_far_outside(&cull, el, el_bounds, clip) {
+			continue
+		}
 		paint_px := damage_element_bounds_px(h, el, el_bounds, scale_x, scale_y, clip)
 		if paint_px.w <= 0 || paint_px.h <= 0 {
 			continue
@@ -2730,12 +2737,22 @@ damage_draw_frame :: proc(h: ^Host) {
 			d.has_clip = false
 			d.clip = {}
 		}
+		// With several dirty rects, find the elements that can reach any of
+		// them once, so each rect's pass does not walk the whole frame again.
+		only: []int
+		if len(d.dirty_rects) > 1 {
+			span := d.dirty_rects[0]
+			for rc in d.dirty_rects[1:] {
+				span = damage_union_rect(span, rc)
+			}
+			only = damage_collect_candidates(h, span, scale_x, scale_y)
+		}
 		for &rc in d.dirty_rects {
 			d.has_clip = true
 			d.clip = rc
 			_ = sdl.SetRenderClipRect(r, &rc)
 			shadow_frame_begin(&h.shadow_cache)
-			host_draw_region(h, rc, true, scale_x, scale_y, canvas_clip_px, zoom_clip_px)
+			host_draw_region(h, rc, true, scale_x, scale_y, canvas_clip_px, zoom_clip_px, only)
 		}
 		d.has_clip = false
 		d.clip = {}
@@ -2764,4 +2781,23 @@ damage_draw_frame :: proc(h: ^Host) {
 	_ = sdl.SetRenderScale(r, 1, 1)
 	_ = sdl.SetRenderClipRect(r, nil)
 	_ = sdl.RenderTexture(r, d.target, nil, nil)
+}
+
+// damage_collect_candidates lists, in paint order, the elements that may
+// paint inside span: everything except what paint_cull_far_outside rules out.
+// Popover tail members always stay, since the tail's first member paints the
+// panel. The slice is valid until the next call.
+@(private = "file")
+damage_collect_candidates :: proc(h: ^Host, span: sdl.Rect, scale_x, scale_y: f32) -> []int {
+	d := &h.damage
+	clear(&d.candidates)
+	cull := paint_cull_begin(h, scale_x, scale_y)
+	for el, el_index in h.frame.elements {
+		in_pop := h.popover.has_tail && el_index >= h.popover.tail_start && el_index < h.popover.tail_end
+		if !in_pop && paint_cull_far_outside(&cull, el, transition_bounds_of(h, el.info.id, el.bounds), paint_cull_clip(&cull, el, span)) {
+			continue
+		}
+		append(&d.candidates, el_index)
+	}
+	return d.candidates[:]
 }
