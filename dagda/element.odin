@@ -441,6 +441,11 @@ element_hits :: proc(frame: Frame, el: Resolved_Element, p: Point) -> bool {
 	if el.has_clip && !contains(el.clip_window, p) {
 		return false
 	}
+	// No text paths, rotations or line extents in the frame: the element's
+	// own bounds are its hit area, without the per-element lookups below.
+	if len(frame.text_paths) == 0 && len(frame.rotations) == 0 && len(frame.line_extents) == 0 {
+		return contains(el.bounds, p)
+	}
 	if tp, has_tp := text_path_of(frame, el.info.id); has_tp && tp.extent_window.width > 0 && tp.extent_window.height > 0 {
 		return contains(tp.extent_window, p)
 	}
@@ -457,7 +462,7 @@ element_hits :: proc(frame: Frame, el: Resolved_Element, p: Point) -> bool {
 // Edges are inclusive on the left/top and exclusive on the right/bottom.
 hit_test :: proc(frame: Frame, p: Point) -> (Object_Id, bool) {
 	for i := len(frame.elements) - 1; i >= 0; i -= 1 {
-		el := frame.elements[i]
+		el := &frame.elements[i]
 		if el.window_overlay && contains(el.bounds, p) {
 			return el.info.id, true
 		}
@@ -474,8 +479,8 @@ hit_test :: proc(frame: Frame, p: Point) -> (Object_Id, bool) {
 		}
 	}
 	for i := len(frame.elements) - 1; i >= 0; i -= 1 {
-		el := frame.elements[i]
-		if !el.window_overlay && !is_decoration(el.kind) && element_hits(frame, el, p) {
+		el := &frame.elements[i]
+		if !el.window_overlay && !is_decoration(el.kind) && element_hits(frame, el^, p) {
 			return el.info.id, true
 		}
 	}
