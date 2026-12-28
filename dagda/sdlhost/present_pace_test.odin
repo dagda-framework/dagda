@@ -20,7 +20,13 @@ test_present_pace_presents_when_off_or_first :: proc(t: ^testing.T) {
 @(test)
 test_present_pace_holds_a_present_inside_the_interval :: proc(t: ^testing.T) {
 	h: Host
-	h.present_pace = {enabled = true, last_ns = max(sdl.GetTicksNS(), 1)} // 0 means never presented
+	// SDL's clock starts at its first read, so the first reads in a process
+	// can return 0. last_ns must be nonzero (0 means never presented) and no
+	// later than the reads inside present_pace_hold_ns.
+	if sdl.GetTicksNS() < 1_000_000 {
+		sdl.DelayNS(1_000_000)
+	}
+	h.present_pace = {enabled = true, last_ns = sdl.GetTicksNS()}
 	hold := present_pace_hold_ns(&h)
 	testing.expectf(t, hold > PRESENT_PACE_SLACK_NS && hold <= PACE_TEST_INTERVAL_NS, "hold %d ns", hold)
 
