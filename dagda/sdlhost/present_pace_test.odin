@@ -20,14 +20,21 @@ test_present_pace_presents_when_off_or_first :: proc(t: ^testing.T) {
 @(test)
 test_present_pace_holds_a_present_inside_the_interval :: proc(t: ^testing.T) {
 	h: Host
-	// SDL's clock starts at its first read, so the first reads in a process
-	// can return 0. last_ns must be nonzero (0 means never presented) and no
-	// later than the reads inside present_pace_hold_ns.
-	if sdl.GetTicksNS() < 1_000_000 {
-		sdl.DelayNS(1_000_000)
+	// SDL's clock restarts at 0 after SDL_Quit, which other tests on other
+	// threads call. Retry when the clock is too new to give a nonzero
+	// last_ns (0 means never presented) or went back between reads.
+	hold: u64
+	for _ in 0 ..< 10 {
+		if sdl.GetTicksNS() < 1_000_000 {
+			sdl.DelayNS(1_000_000)
+		}
+		before := sdl.GetTicksNS()
+		h.present_pace = {enabled = true, last_ns = before}
+		hold = present_pace_hold_ns(&h)
+		if before > 0 && sdl.GetTicksNS() >= before {
+			break
+		}
 	}
-	h.present_pace = {enabled = true, last_ns = sdl.GetTicksNS()}
-	hold := present_pace_hold_ns(&h)
 	testing.expectf(t, hold > PRESENT_PACE_SLACK_NS && hold <= PACE_TEST_INTERVAL_NS, "hold %d ns", hold)
 
 	// The wait is cut to the hold only while a drawn frame is pending.
