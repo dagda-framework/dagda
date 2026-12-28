@@ -940,6 +940,15 @@ jobs:
           SDL_VIDEODRIVER=dummy python3 examples/paragraph-indents/tests/e2e_paragraph_indents.py
           SDL_VIDEODRIVER=offscreen python3 examples/paragraph-indents/tests/e2e_paragraph_indents.py
 
+      - name: Run the letter spacing and strikethrough acceptance test (#323)
+        env:
+          SDL_AUDIODRIVER: dummy
+        run: |
+          ./scripts/odin.sh check examples/text-spacing -collection:dagda=. -target:darwin_arm64
+          ./scripts/odin.sh check examples/text-spacing -collection:dagda=. -target:windows_amd64
+          SDL_VIDEODRIVER=dummy python3 examples/text-spacing/tests/e2e_text_spacing.py
+          SDL_VIDEODRIVER=offscreen python3 examples/text-spacing/tests/e2e_text_spacing.py
+
       - name: Run the find highlights acceptance test (#291)
         env:
           SDL_AUDIODRIVER: dummy
@@ -1644,6 +1653,7 @@ jobs:
           MULTILINE=1 python3 examples/multiline-text/tests/e2e_multiline_text.py
           python3 examples/shared-text/tests/e2e_shared_text.py build/shared-text-capture-macos
           python3 examples/styled-text/tests/e2e_styled_text.py
+          python3 examples/text-spacing/tests/e2e_text_spacing.py
           MENUS=1 python3 examples/menu-bar/tests/e2e_menu_bar.py
           python3 examples/toolbar-dropdowns/tests/e2e_toolbar_dropdowns.py
 

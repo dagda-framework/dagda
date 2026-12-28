@@ -692,6 +692,13 @@ shape_line_build :: proc(font: ^Font, s: ^Shaper, line: ^Shaped_Line, start: int
 		return false
 	}
 	kbts.ShapeBegin(ctx, line.rtl ? .KBTS_DIRECTION_RTL : .KBTS_DIRECTION_LTR, .DONT_KNOW)
+	// Letter spacing (#323) goes between letters, so optional ligatures,
+	// which would join them into one glyph, are off (as in CSS).
+	tracked := style.tracking != 0
+	if tracked {
+		kbts.ShapePushFeature(ctx, .liga, 0)
+		kbts.ShapePushFeature(ctx, .clig, 0)
+	}
 	if substituted && len(emoji.by_cp) == 0 {
 		for r in runes[cp_start:cp_end] { kbts.ShapeCodepoint(ctx, r) }
 	} else if len(emoji.by_cp) == 0 {
@@ -708,6 +715,10 @@ shape_line_build :: proc(font: ^Font, s: ^Shaper, line: ^Shaped_Line, start: int
 				kbts.ShapeCodepointWithUserId(ctx, r, c.int(k))
 			}
 		}
+	}
+	if tracked {
+		_ = kbts.ShapePopFeature(ctx, .clig)
+		_ = kbts.ShapePopFeature(ctx, .liga)
 	}
 	kbts.ShapeEnd(ctx)
 
@@ -828,6 +839,15 @@ shape_line_build :: proc(font: ^Font, s: ^Shaper, line: ^Shaped_Line, start: int
 			cl.x0, cl.x1 = min(cl.x0, left), max(cl.x1, right)
 		}
 		pen += g.advance
+		// Letter spacing (#323): after a cluster's last glyph in visual
+		// order. The cluster's extent takes the gap, so hit-testing,
+		// selection and wrapping see it; a negative value never makes the
+		// cluster's advance negative.
+		if style.tracking != 0 && (vk + 1 == len(visual) || int(cp_cluster[logical[visual[vk + 1]].cp]) != ci) {
+			add := max(style.tracking, cl.x0 - pen)
+			pen += add
+			cl.x1 = max(cl.x0, pen)
+		}
 	}
 	line.width = pen
 

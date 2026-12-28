@@ -208,6 +208,10 @@ text_path_content_hash :: proc(el: dagda.Resolved_Element, entry: Text_Path_Entr
 			h = tp_fnv_u32(h, 1)
 			h = tp_fnv_u32(h, u32(c.r) | (u32(c.g) << 8) | (u32(c.b) << 16) | (u32(c.a) << 24))
 		}
+		if ls, has := dagda.text_style_letter_spacing(sp.style); has {
+			h = tp_fnv_u32(h, 2)
+			h = tp_fnv_f32(h, ls)
+		}
 	}
 	return h
 }

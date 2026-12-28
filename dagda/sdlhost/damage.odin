@@ -703,6 +703,7 @@ dh_text_style :: proc(hv: ^u64, ts: dagda.Text_Style) {
 	if v, ok := ts.strikethrough.?; ok { dh_bool(hv, true); dh_bool(hv, v) } else { dh_bool(hv, false) }
 	if v, ok := ts.background_radius.?; ok { dh_bool(hv, true); dh_f32(hv, v) } else { dh_bool(hv, false) }
 	if v, ok := ts.background_padding.?; ok { dh_bool(hv, true); dh_f32(hv, v) } else { dh_bool(hv, false) }
+	if v, ok := ts.letter_spacing.?; ok { dh_bool(hv, true); dh_f32(hv, v) } else { dh_bool(hv, false) }
 }
 
 @(private = "file")

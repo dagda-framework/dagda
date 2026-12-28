@@ -460,6 +460,10 @@ measure_styled_text_with_font :: proc(
 			flags |= 1 << 8
 			measure_hash_u64(&h, u64(font_family_index(font, fam_name)))
 		}
+		if ls, has := dagda.text_style_letter_spacing(san); has {
+			flags |= 1 << 9
+			measure_hash_u64(&h, u64(measure_f32_bits(ls)))
+		}
 		measure_hash_u64(&h, flags)
 	}
 	measure_hash_u64(&h, 0x1111_2222_3333_4444)
