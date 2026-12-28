@@ -35,7 +35,6 @@ embed_surface :: proc(surface: ^sdl.Surface, size: dagda.Size, canvas: proc(rawp
 		styled_texts = tables.styled_texts,
 		paragraph_indents = tables.paragraph_indents,
 		paragraph_tab_stops = tables.paragraph_tab_stops,
-		paragraph_spacings = tables.paragraph_spacings,
 		font_families = tables.font_families,
 		palette = tables.palette,
 		text_families = tables.text_families,

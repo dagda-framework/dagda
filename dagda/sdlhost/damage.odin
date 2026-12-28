@@ -1318,14 +1318,6 @@ damage_hash_element :: proc(
 				dh_f32(&hv, pi.first_line)
 			}
 		}
-		for ps in h.frame.paragraph_spacings {
-			if ps.id == el.info.id {
-				dh_int(&hv, ps.paragraph)
-				dh_f32(&hv, ps.line_spacing)
-				dh_f32(&hv, ps.space_before)
-				dh_f32(&hv, ps.space_after)
-			}
-		}
 		for tabs in h.frame.paragraph_tabs {
 			if tabs.id == el.info.id {
 				dh_int(&hv, tabs.paragraph)

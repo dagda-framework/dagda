@@ -1550,7 +1550,6 @@ host_sync_driver_frame :: proc(h: ^Host) {
 		styled_texts   = h.frame.styled_texts,
 		paragraph_indents = h.frame.paragraph_indents,
 		paragraph_tabs    = h.frame.paragraph_tabs,
-		paragraph_spacings = h.frame.paragraph_spacings,
 		tooltips       = h.frame.tooltips,
 		menu_checks      = h.driver_menu_checks[:],
 		menu_tree        = h.driver_menu_tree[:],

@@ -13,18 +13,10 @@ Label_Box :: enum u8 {
 	None, // text only, over whatever is behind the label
 }
 
-// Label_H_Align is a paragraph's horizontal alignment. Justify (#323)
-// stretches every soft-wrapped line of a paragraph to the full text width by
-// widening its spaces, except the paragraph's last line, which sits at the
-// paragraph's start edge (left, or right in a right-to-left paragraph), as
-// does a line with no space to widen. Justify applies to styled text
-// (sdlhost.App.styled_texts and the tables that give an element the styled
-// layout); a plain single-line label treats it as Left.
 Label_H_Align :: enum u8 {
 	Left,
 	Center,
 	Right,
-	Justify,
 }
 
 Label_V_Align :: enum u8 {

@@ -244,10 +244,6 @@ Frame :: struct {
 	// the frame, and frame_destroy does not free it.
 	line_extents: []Line_Extent,
 	data_tables: []Data_Table_Info,
-	// Resolved per-paragraph line and paragraph spacing (see
-	// paragraph_spacing_of, #323). Borrowed, not owned, like
-	// paragraph_indents.
-	paragraph_spacings: []Paragraph_Spacing,
 }
 
 // element_disabled reports whether an element definition resolves disabled:

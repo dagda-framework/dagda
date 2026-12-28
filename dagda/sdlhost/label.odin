@@ -257,7 +257,7 @@ label_single_line_x :: proc(bounds: dagda.Rect, tw: f32, style: dagda.Label_Styl
 		return bounds.x + max((bounds.width - tw) * 0.5, explicit_inset ? pad_x : LABEL_CENTER_MIN_X)
 	}
 	switch align {
-	case .Left, .Justify: return bounds.x + pad_x
+	case .Left:   return bounds.x + pad_x
 	case .Center: return bounds.x + (bounds.width - tw) * 0.5
 	case .Right:  return bounds.x + bounds.width - pad_x - tw
 	}
@@ -466,7 +466,7 @@ label_draw :: proc(h: ^Host, bounds: dagda.Rect, text: string, raw_style: dagda.
 		if line := text[start:i]; len(line) > 0 {
 			tx: f32
 			switch align {
-			case .Left, .Justify: tx = vis.x + pad
+			case .Left:   tx = vis.x + pad
 			case .Center: tx = vis.x + (vis.width - font_measure_width(&h.font, line, px, weight)) * 0.5
 			case .Right:  tx = vis.x + vis.width - pad - font_measure_width(&h.font, line, px, weight)
 			}

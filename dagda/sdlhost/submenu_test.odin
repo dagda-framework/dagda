@@ -1099,7 +1099,6 @@ test_driver_frame_shares_every_frame_table :: proc(t: ^testing.T) {
 		"tooltips", "dropdowns", "color_pickers", "rotations", "gradients", "shadows",
 		"text_paths", "surface_reports", "spelling", "popovers", "selectable_text_targets",
 		"masked_fields", "field_styles", "text_links", "inline_images", "line_extents", "data_tables",
-		"paragraph_spacings",
 	}
 	REBUILT :: [?]string{"elements", "menu_checks", "menu_tree", "menu_access_keys", "source_locations"}
 	NOT_READ_BY_DRIVER :: [?]string{
