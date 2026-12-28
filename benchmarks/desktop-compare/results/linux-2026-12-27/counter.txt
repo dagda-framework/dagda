@@ -1,0 +1,6 @@
+
+Medians (footprint and rss in MiB, summed over the process tree; MiB/win is the footprint added per window over the smallest count)
+app              windows window ms  footprint  rss MiB  gpu MiB    cpu ms  procs   MiB/win
+dagda                  1     399.3       54.1    107.2     13.3       8.6      1          
+electron               1    1591.6      250.3    640.2     32.5       2.1      7          
+tauri                  1     937.6      198.4    396.1     36.7       4.0      3          
