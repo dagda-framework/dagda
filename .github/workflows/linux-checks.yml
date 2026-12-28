@@ -1391,6 +1391,13 @@ jobs:
           ./scripts/odin.sh version
           echo "compiler: $(./scripts/odin.sh version)"
 
+      # Start from a plain Latin layout whatever the previous job on this
+      # machine left selected (see the IME probe job below).
+      - name: Select the ABC keyboard layout
+        run: |
+          swiftc -O -o "$RUNNER_TEMP/ime_keys" examples/shaped-text/tests/macos_ime_keys.swift
+          "$RUNNER_TEMP/ime_keys" select com.apple.keylayout.ABC
+
       - name: Present two Dagda frames to a detached NSImageView (#173)
         env:
           SDL_VIDEODRIVER: dummy
@@ -2167,6 +2174,16 @@ jobs:
         run: |
           sw_vers
           python3 examples/shaped-text/tests/native_ime_probe.py --out "$RUNNER_TEMP/ime-probe"
+
+      # The probe restores the input source it found, so once one run left
+      # Japanese selected, every later run "restored" Japanese, and the next
+      # job on this machine inherited it (the native panel smoke then never
+      # found the open panel). Leave the runner on a plain Latin layout.
+      - name: Leave the runner on the ABC keyboard layout
+        if: always()
+        run: |
+          swiftc -O -o "$RUNNER_TEMP/ime_keys" examples/shaped-text/tests/macos_ime_keys.swift
+          "$RUNNER_TEMP/ime_keys" select com.apple.keylayout.ABC
 
       - name: Keep the probe transcript
         if: always()
