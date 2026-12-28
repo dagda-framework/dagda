@@ -5,6 +5,8 @@ import "core:c"
 import "core:dynlib"
 import "core:os"
 import "core:strings"
+import "core:sync"
+import "core:time"
 
 // The Linux desktop's interface font (#307): the family and size reported in
 // System_Appearance.ui_font_family / ui_font_size, and the face a live host
@@ -170,6 +172,82 @@ linux_omarchy_user_conf_path :: proc(allocator := context.temp_allocator) -> str
 // desktop is not Omarchy (no package default) or neither file names one.
 @(private = "package")
 linux_omarchy_font_family :: proc(src: Linux_Font_Sources, allocator := context.allocator) -> (family: string, ok: bool) {
+	if linux_font_sources_override != nil {
+		return linux_omarchy_font_family_read(src, allocator)
+	}
+	return linux_omarchy_font_family_cached(OMARCHY_DEFAULT_FONTCONF, linux_omarchy_user_conf_path(), allocator)
+}
+
+// The appearance poll asks for the Omarchy font once a second; reading and
+// parsing both fontconfig files each time cost more than the rest of an
+// idle second. The answer is kept until either file's size or modification
+// time changes (or one appears or disappears).
+@(private = "file")
+Linux_File_Key :: struct {
+	exists: bool,
+	size:   i64,
+	mtime:  time.Time,
+}
+
+@(private = "file")
+linux_file_key :: proc(path: string) -> Linux_File_Key {
+	if len(path) == 0 { return {} }
+	fi, err := os.stat(path, context.temp_allocator)
+	if err != nil { return {} }
+	defer os.file_info_delete(fi, context.temp_allocator)
+	return {exists = true, size = fi.size, mtime = fi.modification_time}
+}
+
+@(private = "file")
+Linux_Omarchy_Font_Cache :: struct {
+	mutex:       sync.Mutex,
+	valid:       bool,
+	default_path: [512]u8,
+	default_len: int,
+	default_key: Linux_File_Key,
+	user_key:    Linux_File_Key,
+	user_path:   [512]u8,
+	user_len:    int,
+	ok:          bool,
+	family:      [256]u8,
+	family_len:  int,
+}
+
+@(private = "file")
+linux_omarchy_font_cache: Linux_Omarchy_Font_Cache
+
+// linux_omarchy_font_family_cached is linux_omarchy_font_family for these
+// two files, read again only when either changes.
+@(private = "package")
+linux_omarchy_font_family_cached :: proc(default_path, user_path: string, allocator := context.allocator) -> (family: string, ok: bool) {
+	c := &linux_omarchy_font_cache
+	default_key := linux_file_key(default_path)
+	user_key := linux_file_key(user_path)
+	sync.mutex_lock(&c.mutex)
+	defer sync.mutex_unlock(&c.mutex)
+	if c.valid && c.default_key == default_key && c.user_key == user_key &&
+	   string(c.default_path[:c.default_len]) == default_path && string(c.user_path[:c.user_len]) == user_path {
+		if !c.ok { return "", false }
+		return strings.clone(string(c.family[:c.family_len]), allocator), true
+	}
+	if !default_key.exists {
+		c.valid = false
+		return "", false // not Omarchy
+	}
+	family, ok = linux_omarchy_font_family_read({omarchy_default_conf = default_path, omarchy_user_conf = user_path}, allocator)
+	c.valid = len(default_path) <= len(c.default_path) && len(user_path) <= len(c.user_path) &&
+		(!ok || len(family) <= len(c.family))
+	if c.valid {
+		c.default_key, c.user_key, c.ok = default_key, user_key, ok
+		c.default_len = copy(c.default_path[:], default_path)
+		c.user_len = copy(c.user_path[:], user_path)
+		c.family_len = ok ? copy(c.family[:], family) : 0
+	}
+	return
+}
+
+@(private = "file")
+linux_omarchy_font_family_read :: proc(src: Linux_Font_Sources, allocator := context.allocator) -> (family: string, ok: bool) {
 	default_path := len(src.omarchy_default_conf) > 0 ? src.omarchy_default_conf : OMARCHY_DEFAULT_FONTCONF
 	if linux_font_sources_override != nil && len(src.omarchy_default_conf) == 0 {
 		return "", false // an override without Omarchy state: not Omarchy
@@ -379,35 +457,10 @@ xml_unescape :: proc(s: string) -> string {
 // installed.
 @(private = "package")
 linux_gsettings_font_name :: proc(allocator := context.allocator) -> (name: string, ok: bool) {
-	lib, loaded := dynlib.load_library("libgio-2.0.so.0")
-	if !loaded { return "", false }
-	defer dynlib.unload_library(lib)
-
-	source := cast(proc "c" () -> rawptr)dynlib.symbol_address(lib, "g_settings_schema_source_get_default")
-	lookup := cast(proc "c" (rawptr, cstring, i32) -> rawptr)dynlib.symbol_address(lib, "g_settings_schema_source_lookup")
-	create := cast(proc "c" (rawptr, rawptr, cstring) -> rawptr)dynlib.symbol_address(lib, "g_settings_new_full")
-	has := cast(proc "c" (rawptr, cstring) -> i32)dynlib.symbol_address(lib, "g_settings_schema_has_key")
-	get_string := cast(proc "c" (rawptr, cstring) -> cstring)dynlib.symbol_address(lib, "g_settings_get_string")
-	release_schema := cast(proc "c" (rawptr))dynlib.symbol_address(lib, "g_settings_schema_unref")
-	release := cast(proc "c" (rawptr))dynlib.symbol_address(lib, "g_object_unref")
-	g_free := cast(proc "c" (rawptr))dynlib.symbol_address(lib, "g_free")
-	if source == nil || lookup == nil || create == nil || has == nil ||
-	   get_string == nil || release_schema == nil || release == nil || g_free == nil {
-		return "", false
-	}
-	src := source()
-	if src == nil { return "", false }
-	schema := lookup(src, "org.gnome.desktop.interface", 1)
-	if schema == nil { return "", false }
-	defer release_schema(schema)
-	if has(schema, "font-name") == 0 { return "", false }
-	settings := create(schema, nil, nil)
-	if settings == nil { return "", false }
-	defer release(settings)
-	cs := get_string(settings, "font-name")
-	if cs == nil { return "", false }
-	defer g_free(rawptr(cs))
-	return linux_clone_nonempty(string(cs), allocator)
+	// The long-lived settings object (appearance_linux.odin): creating one
+	// per call made each once-a-second appearance poll load libgio and
+	// resubscribe GLib's dconf watch.
+	return linux_gsettings_interface_string("font-name", allocator)
 }
 
 // linux_portal_font_name reads org.gnome.desktop.interface font-name through
@@ -463,7 +516,7 @@ linux_portal_font_name :: proc(allocator := context.allocator) -> (name: string,
 	return linux_clone_nonempty(string(cs), allocator)
 }
 
-@(private = "file")
+@(private = "package")
 linux_clone_nonempty :: proc(s: string, allocator := context.allocator) -> (string, bool) {
 	t := strings.trim_space(s)
 	if len(t) == 0 { return "", false }
