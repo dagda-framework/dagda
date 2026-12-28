@@ -1094,6 +1094,12 @@ App :: struct {
 	// continues the composition there. Unclaimed text is dropped. The driver
 	// reaches it with {"op":"input","kind":"text"} or "preedit".
 	on_unfocused_text: Unfocused_Text_Handler,
+	// Optional borrowed table of per-paragraph line spacing and space
+	// before and after for Label elements (editable or read-only; see
+	// dagda.Paragraph_Spacing, #323). Borrowed like paragraph_indents; an
+	// element with only spacing (no styled_texts entry) still gets the
+	// styled layout.
+	paragraph_spacings: []dagda.Paragraph_Spacing,
 }
 
 Run_Options :: struct {
@@ -1320,6 +1326,7 @@ Host :: struct {
 	styled_text_aligns:   [dynamic]dagda.Text_Paragraph_Align,
 	paragraph_indents:    [dynamic]dagda.Paragraph_Indent, // backs frame.paragraph_indents
 	paragraph_tabs:       [dynamic]dagda.Paragraph_Tabs,   // backs frame.paragraph_tabs
+	paragraph_spacings:   [dynamic]dagda.Paragraph_Spacing, // backs frame.paragraph_spacings
 	tab_stops:            [dynamic]dagda.Tab_Stop,         // backs the stops slices above
 	text_families:        [dynamic]dagda.Text_Family_Entry, // frame.text_families
 	image_cache: [dynamic]Cached_Image,
@@ -5006,6 +5013,7 @@ host_destroy_window_resources :: proc(h: ^Host) {
 	delete(h.styled_text_aligns)
 	delete(h.paragraph_indents)
 	delete(h.paragraph_tabs)
+	delete(h.paragraph_spacings)
 	delete(h.tab_stops)
 	delete(h.text_families)
 	delete(h.styled_text_spans)

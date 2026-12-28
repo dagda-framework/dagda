@@ -787,6 +787,14 @@ inline_bounds_signature :: proc(
 			inline_hash_f32(&sig, ind.first_line)
 		}
 	}
+	for ps in h.frame.paragraph_spacings {
+		if ps.id == el.info.id {
+			inline_hash_mix(&sig, u64(ps.paragraph))
+			inline_hash_f32(&sig, ps.line_spacing)
+			inline_hash_f32(&sig, ps.space_before)
+			inline_hash_f32(&sig, ps.space_after)
+		}
+	}
 	for tb in h.frame.paragraph_tabs {
 		if tb.id == el.info.id {
 			inline_hash_mix(&sig, u64(tb.paragraph))

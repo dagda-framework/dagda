@@ -62,6 +62,27 @@ code and how to check the fix.
   `--tree` JSON of your text views before and after the upgrade; without
   `letter_spacing` they are byte-identical.
 
+## v0.30.0: justify, line spacing and paragraph spacing
+
+- **What changed:** paragraph settings for rich text (#323,
+  [styled-text.md](styled-text.md#justify-line-spacing-and-paragraph-spacing-323)):
+  - `dagda.Label_H_Align` has a new last value, `.Justify`.
+  - `sdlhost.App` has a new last field, `paragraph_spacings:
+    []dagda.Paragraph_Spacing` (line spacing as a multiple, space before
+    and after in points), resolved into a new last `dagda.Frame` field,
+    `paragraph_spacings`.
+  - `measure_styled_text` and `measure_styled_text_with_font` take a new
+    last parameter, `spacings`, and `sdlhost.Render_Png_Tables` a new last
+    field, `paragraph_spacings`.
+- **Fix:** an exhaustive `switch` on `Label_H_Align` in your code no
+  longer compiles ("Unhandled switch case: Justify"): add a `.Justify`
+  case (treat it like `.Left` if you draw text yourself). Nothing else is
+  needed; use `.Justify` and `App.paragraph_spacings` to justify text and
+  space lines and paragraphs.
+- **Check:** build with the pinned compiler, then compare `--snap` PNGs and
+  `--tree` JSON of your text views before and after the upgrade; without
+  `.Justify` or spacing entries they are byte-identical.
+
 ## v0.29.0: Odin dev-2026-12a
 
 - **What changed:**

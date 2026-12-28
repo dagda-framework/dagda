@@ -66,6 +66,14 @@ measure_canvas_element_for_host :: proc(h: ^Host, el: dagda.Canvas_Element, max_
 			}
 		}
 		if !has_rich {
+			for ps in h.app.paragraph_spacings {
+				if ps.id == id && dagda.paragraph_spacing_valid(ps) {
+					has_rich = true
+					break
+				}
+			}
+		}
+		if !has_rich {
 			for tab in h.app.paragraph_tab_stops {
 				if tab.id == id && dagda.tab_stop_valid(tab) {
 					has_rich = true
@@ -106,7 +114,7 @@ measure_canvas_element_for_host :: proc(h: ^Host, el: dagda.Canvas_Element, max_
 			pad_x := LABEL_INSET
 			pad_y: f32 = 12
 			avail_w := (wraps && max_width > 0) ? max(max_width - 2 * pad_x, 1) : f32(0)
-			if m, ok := measure_styled_text_with_font(&h.font, el.text, px, styled, h.app.paragraph_indents, avail_w, fam, h.app.paragraph_tab_stops, weight); ok {
+			if m, ok := measure_styled_text_with_font(&h.font, el.text, px, styled, h.app.paragraph_indents, avail_w, fam, h.app.paragraph_tab_stops, weight, h.app.paragraph_spacings); ok {
 				return {
 					width  = math.ceil(m.size.width) + 2 * pad_x,
 					height = math.ceil(m.size.height) + 2 * pad_y,

@@ -298,7 +298,7 @@ host_text_audit :: proc(h: ^Host, el: dagda.Resolved_Element, view: driver.Eleme
 	}
 	tx := vis.x + pad
 	switch style.align.? or_else .Left {
-	case .Left:
+	case .Left, .Justify:
 	case .Center: tx = vis.x + (vis.width - widest) * 0.5
 	case .Right:  tx = vis.x + vis.width - pad - widest
 	}
