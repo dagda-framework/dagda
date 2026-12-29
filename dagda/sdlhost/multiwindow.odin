@@ -802,6 +802,10 @@ multi_flush_hover :: proc(session: ^Window_Session) {
 		prev_wid := active_dispatch_window_id
 		callback_host = h
 		active_dispatch_window_id = slot.id
+		if !scroll_flush_deferred_rebuild(h) {
+			session.exit_code = 1
+			session.running = false
+		}
 		_ = hover_flush(h)
 		if !slot.closing && !host_sync_hover_target(h) {
 			session.exit_code = 1
