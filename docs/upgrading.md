@@ -28,6 +28,24 @@ code and how to check the fix.
   dialog closes as if Cancel were clicked. Type a composition with an IME
   and press Escape: only the composition is cancelled.
 
+## v0.31.0: file dialogs in a --script run are automated
+
+- **What changed:** an app run with `--script` (a JSON script or a
+  `.dtest`) now starts its file dialogs in automated mode, in every window
+  (#520). An Open or Save request waits for a driver `dialog-answer`, or
+  the new `.dtest` steps `answer dialog`, `cancel dialog` and
+  `answer dialog error`, instead of showing a native panel the script
+  cannot answer. Runs without `--script` are unchanged. A driver step with
+  `"timeout_ms"` now repeats its request until the reply matches, and must
+  be read-only.
+- **Fix:** nothing, if your scripts already sent `dialog-mode` with
+  `automated:true` first; that step is now redundant. A script that needs
+  the native panel sends `{"op":"dialog-mode","automated":false}` first.
+  Remove `"timeout_ms"` from any driver step that changes the app.
+- **Check:** run your scripts with `--script`; a step that opens a file
+  dialog reports `"automated":true` from `{"op":"dialog"}`, and no native
+  panel appears.
+
 ## v0.30.0: driver replies no longer wait for a frame
 
 - **What changed:** with vsync on, the host holds back a present that
