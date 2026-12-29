@@ -320,7 +320,7 @@ host_resolve_spelling :: proc(h: ^Host) -> bool {
 		if !spell_is_target(h, id) {
 			continue
 		}
-		el, found := dagda.find(h.frame, id)
+		el, found := host_find_element(h, id)
 		if !found {
 			continue
 		}

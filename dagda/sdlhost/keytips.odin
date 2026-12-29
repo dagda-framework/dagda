@@ -609,7 +609,7 @@ keytip_target_element :: proc(h: ^Host, kt: Key_Tip) -> (el: dagda.Resolved_Elem
 	if len(kt.action) > 0 {
 		for ctrl in h.app.action_controls {
 			if ctrl.action == kt.action && (len(kt.arg) == 0 || ctrl.arg == kt.arg) {
-				if found, has := dagda.find(h.frame, ctrl.id); has {
+				if found, has := host_find_element(h, ctrl.id); has {
 					return found, true
 				}
 			}
