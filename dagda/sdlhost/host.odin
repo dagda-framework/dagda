@@ -2314,9 +2314,13 @@ host_draw_region :: proc(
 	exit_len := len(h.transitions.exiting_order)
 	cull := paint_cull_begin(h, scale_x, scale_y)
 	visit_n := only != nil ? len(only) : len(h.frame.elements)
+	// Each container's bars paint right after its last element, so later
+	// elements (a modal scrim, a dialog) cover them (#517).
+	bar_cursor := 0
 	for visit in 0 ..< visit_n {
 		el_index := only != nil ? only[visit] : visit
 		el := h.frame.elements[el_index]
+		scroll_draw_bars_upto(h, &bar_cursor, el_index, scale_x, scale_y, canvas_clip_px)
 		// Merge-walk exiting elements in snap_z_order so they paint behind
 		// live elements declared after them (and always behind an open popover
 		// tail) (#438).
@@ -2365,7 +2369,7 @@ host_draw_region :: proc(
 	} else if !h.frame.has_canvas && (len(h.frame.scroll_containers) > 0 || h.popover.has_tail) {
 		host_reset_clip(h)
 	}
-	scroll_draw_bars(h, scale_x, scale_y)
+	scroll_draw_bars_upto(h, &bar_cursor, max(int), scale_x, scale_y, canvas_clip_px)
 	when FRAME_PROBE { if probe.active != .None { probe.element_ns += sdl.GetTicksNS()-probe.element_start } }
 
 	menu_draw_context_outline(h, scale_x, scale_y)

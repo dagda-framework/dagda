@@ -116,6 +116,19 @@ Scroll_State :: struct {
 	// The frame was moved without a rebuild since the last one (counted for
 	// tests and the check mode).
 	moves:                u64,
+	// Where each container's bars sit in paint order (#517), parallel to
+	// frame.scroll_containers: the index of the last element that belongs to
+	// the container (its own element, its children, and nested containers'
+	// children). Bars paint right after that element, so anything painted
+	// later, such as a modal scrim, covers them. bar_order lists container
+	// indices by slot. Cached for one (elements, resolve_gen) pair.
+	bar_slots:            [dynamic]int,
+	bar_order:            [dynamic]int,
+	bar_own:              [dynamic]int, // index of each container's own element, or -1
+	bar_slots_elems:      rawptr,
+	bar_slots_len:        int,
+	bar_slots_gen:        u64,
+	bar_slots_ok:         bool,
 }
 
 @(private = "package")
@@ -128,6 +141,9 @@ scroll_destroy :: proc(s: ^Scroll_State) {
 	delete(s.child_id_set)
 	delete(s.child_places)
 	delete(s.child_ranges)
+	delete(s.bar_slots)
+	delete(s.bar_order)
+	delete(s.bar_own)
 	s^ = {}
 }
 
@@ -1081,15 +1097,180 @@ scroll_classic_thumb_paint :: proc(thumb: dagda.Rect, vertical: bool) -> dagda.R
 	return {thumb.x, thumb.y + (thumb.height - hgt) * 0.5, thumb.width, hgt}
 }
 
+// scroll_bar_slots returns, for each entry of frame.scroll_containers, the
+// index of the element its bars paint after (#517). See Scroll_State.bar_slots.
 @(private = "package")
-scroll_draw_bars :: proc(h: ^Host, scale_x, scale_y: f32) {
-	if len(h.frame.scroll_containers) == 0 {
+scroll_bar_slots :: proc(h: ^Host) -> []int {
+	s := &h.scroll
+	scs := h.frame.scroll_containers
+	elems := h.frame.elements
+	if s.bar_slots_ok && s.bar_slots_elems == raw_data(elems) && s.bar_slots_len == len(elems) &&
+	   s.bar_slots_gen == s.resolve_gen && len(s.bar_slots) == len(scs) {
+		return s.bar_slots[:]
+	}
+	resize(&s.bar_slots, len(scs))
+	resize(&s.bar_order, len(scs))
+	resize(&s.bar_own, len(scs))
+	if len(s.bar_slots) != len(scs) || len(s.bar_order) != len(scs) || len(s.bar_own) != len(scs) {
+		// Out of memory: paint every bar last, as before #517.
+		s.bar_slots_ok = false
+		clear(&s.bar_slots)
+		clear(&s.bar_order)
+		return nil
+	}
+	own := s.bar_own[:]
+	for i in 0 ..< len(scs) {
+		s.bar_slots[i] = -1
+		own[i] = -1
+	}
+	index_of :: proc(scs: []dagda.Resolved_Scroll_Container, id: dagda.Object_Id, last: ^int) -> int {
+		if last^ >= 0 && last^ < len(scs) && scs[last^].id == id {
+			return last^
+		}
+		for sc, i in scs {
+			if sc.id == id {
+				last^ = i
+				return i
+			}
+		}
+		return -1
+	}
+	last_hit := -1
+	own_hit := -1
+	for el, idx in elems {
+		if el.has_clip && el.scroll_container_id != 0 {
+			if ci := index_of(scs, el.scroll_container_id, &last_hit); ci >= 0 {
+				s.bar_slots[ci] = idx
+			}
+		}
+		if ci := index_of(scs, el.info.id, &own_hit); ci >= 0 {
+			if own[ci] < 0 {
+				own[ci] = idx
+			}
+			s.bar_slots[ci] = max(s.bar_slots[ci], idx)
+		}
+	}
+	// Nested containers follow their outer container, so a reverse pass
+	// carries each inner container's slot out to every enclosing one.
+	for i := len(scs) - 1; i >= 0; i -= 1 {
+		if own[i] < 0 {
+			continue
+		}
+		el := elems[own[i]]
+		if !el.has_clip || el.scroll_container_id == 0 {
+			continue
+		}
+		dummy := -1
+		if outer := index_of(scs, el.scroll_container_id, &dummy); outer >= 0 && outer != i {
+			s.bar_slots[outer] = max(s.bar_slots[outer], s.bar_slots[i])
+		}
+	}
+	// A container with no element in the frame keeps its bars on top.
+	for i in 0 ..< len(scs) {
+		if s.bar_slots[i] < 0 {
+			s.bar_slots[i] = len(elems) - 1
+		}
+		s.bar_order[i] = i
+	}
+	// Stable insertion sort by slot: same-slot bars keep container order.
+	for i in 1 ..< len(scs) {
+		v := s.bar_order[i]
+		j := i - 1
+		for j >= 0 && s.bar_slots[s.bar_order[j]] > s.bar_slots[v] {
+			s.bar_order[j + 1] = s.bar_order[j]
+			j -= 1
+		}
+		s.bar_order[j + 1] = v
+	}
+	s.bar_slots_elems = raw_data(elems)
+	s.bar_slots_len = len(elems)
+	s.bar_slots_gen = s.resolve_gen
+	s.bar_slots_ok = true
+	return s.bar_slots[:]
+}
+
+// scroll_bar_covered reports whether window point p over container index ci's
+// bars lands on an element painted after them (#517), such as a modal scrim
+// or a dialog panel: there the bars are hidden, so they take no hover or press.
+// It uses the frame's hit-test rules (decorations pass through).
+@(private = "package")
+scroll_bar_covered :: proc(h: ^Host, ci: int, p: dagda.Point) -> bool {
+	slots := scroll_bar_slots(h)
+	if ci < 0 || ci >= len(slots) {
+		return false
+	}
+	elems := h.frame.elements
+	for i := len(elems) - 1; i > slots[ci]; i -= 1 {
+		el := elems[i]
+		if el.window_overlay {
+			if dagda.contains(el.bounds, p) {
+				return true
+			}
+			continue
+		}
+		if !dagda.is_decoration(el.kind) && dagda.element_hits(h.frame, el, p) {
+			return true
+		}
+	}
+	return false
+}
+
+// scroll_draw_bars_upto paints, in paint order, the bars of every container
+// whose slot is before element index upto and that *cursor (an index into
+// bar_order) has not reached yet (#517). Pass max(int) to paint the rest.
+@(private = "package")
+scroll_draw_bars_upto :: proc(h: ^Host, cursor: ^int, upto: int, scale_x, scale_y: f32, canvas_clip_px: sdl.Rect) {
+	n := len(h.frame.scroll_containers)
+	if n == 0 || cursor^ >= n {
+		return
+	}
+	slots := scroll_bar_slots(h)
+	if len(slots) != n {
+		// No slot table: paint every bar after all elements.
+		if upto != max(int) {
+			return
+		}
+		scroll_draw_bars_set_clip(h, canvas_clip_px)
+		for ci in cursor^ ..< n {
+			scroll_draw_container_bars(h, ci, scale_x, scale_y)
+		}
+		cursor^ = n
+		return
+	}
+	set_clip := false
+	for cursor^ < n {
+		ci := h.scroll.bar_order[cursor^]
+		if slots[ci] >= upto {
+			break
+		}
+		if !set_clip {
+			scroll_draw_bars_set_clip(h, canvas_clip_px)
+			set_clip = true
+		}
+		scroll_draw_container_bars(h, ci, scale_x, scale_y)
+		cursor^ += 1
+	}
+}
+
+@(private = "file")
+scroll_draw_bars_set_clip :: proc(h: ^Host, canvas_clip_px: sdl.Rect) {
+	if h.frame.has_canvas {
+		host_set_clip(h, canvas_clip_px)
+	} else {
+		host_reset_clip(h)
+	}
+}
+
+@(private = "package")
+scroll_draw_container_bars :: proc(h: ^Host, ci: int, scale_x, scale_y: f32) {
+	if ci < 0 || ci >= len(h.frame.scroll_containers) {
 		return
 	}
 	chrome := host_chrome(h)
 	r := h.renderer
 	overlay_mode := h.appearance.current.scrollbar_style == .Overlay
-	for sc in h.frame.scroll_containers {
+	sc := h.frame.scroll_containers[ci]
+	{
 		if overlay_mode {
 			ov: dagda.Scroll_Overlay_State
 			over_x, over_y: f32 = 0, 0
@@ -1099,7 +1280,7 @@ scroll_draw_bars :: proc(h: ^Host, scale_x, scale_y: f32) {
 				over_y = f32(e.physics.y.overscroll)
 			}
 			if ov.alpha <= 0.005 {
-				continue
+				return
 			}
 			if track, thumb, ok := scroll_overlay_vbar_rects(sc, ov.hover_expand, over_y); ok {
 				if ov.hover_expand > 0.01 && chrome.scrollbar_track.a != 0 {
@@ -1133,7 +1314,7 @@ scroll_draw_bars :: proc(h: ^Host, scale_x, scale_y: f32) {
 					field_fill_rounded_rect_clipped(r, th_px, rad, rad, th_col, {inner = th_px})
 				}
 			}
-			continue
+			return
 		}
 
 		if track, thumb, ok := scroll_vbar_rects(sc); ok {
@@ -1387,6 +1568,11 @@ scroll_handle_mouse :: proc(h: ^Host, ev: ^sdl.Event) -> (consumed: bool, needs_
 		p := dagda.Point{x = ev.button.x, y = ev.button.y}
 		for i := len(h.frame.scroll_containers) - 1; i >= 0; i -= 1 {
 			sc := h.frame.scroll_containers[i]
+			// Something painted over this container here (a modal scrim,
+			// a dialog) hides its bars, so they take no press (#517).
+			if dagda.contains(sc.viewport_window, p) && scroll_bar_covered(h, i, p) {
+				continue
+			}
 			if overlay_mode {
 				e := scroll_find_entry(&h.scroll, sc.id)
 				near_v, near_h := scroll_point_near_overlay_edge(sc, p, SCROLLBAR_OVERLAY_HIT_ZONE)
@@ -1500,8 +1686,11 @@ scroll_handle_mouse :: proc(h: ^Host, ev: ^sdl.Event) -> (consumed: bool, needs_
 	case .MOUSE_MOTION:
 		p := dagda.Point{x = ev.motion.x, y = ev.motion.y}
 		if overlay_mode {
-			for sc in h.frame.scroll_containers {
+			for sc, i in h.frame.scroll_containers {
 				near_v, near_h := scroll_point_near_overlay_edge(sc, p, SCROLLBAR_OVERLAY_HOVER_ZONE)
+				if (near_v || near_h) && scroll_bar_covered(h, i, p) {
+					near_v, near_h = false, false
+				}
 				is_drag := h.scroll.dragging && h.scroll.drag_id == sc.id
 				if near_v || near_h || is_drag {
 					e := scroll_ensure_entry(&h.scroll, sc.id)
