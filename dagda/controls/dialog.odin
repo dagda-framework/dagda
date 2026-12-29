@@ -216,8 +216,8 @@ dialog_end :: proc(ui: ^Ui, d: ^Dialog) {
 }
 
 // dialog_default_button returns the innermost open dialog's default button
-// event, if any. Useful from App.on_text_before_commit when Return is pressed
-// inside a single-line text field in a dialog body.
+// event, if any. Return in a single-line field of a modal dialog already
+// reaches controls.key as the default button's event (#519).
 dialog_default_button :: proc(ui: ^Ui) -> (ev: Event, ok: bool) {
 	for i := ui.n_hits - 1; i >= 0; i -= 1 {
 		h := ui.hits[i]
