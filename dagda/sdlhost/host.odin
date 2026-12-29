@@ -1466,6 +1466,9 @@ host_apply_composition_remap :: proc(h: ^Host, field_id: dagda.Object_Id, old_te
 }
 
 host_rebuild_frame :: proc(h: ^Host) -> bool {
+	// Any rebuild reads the current scroll offsets, so it also does a rebuild
+	// deferred wheel events left.
+	h.scroll.rebuild_pending = false
 	// Temp memory of this rebuild lives until the rebuild after next, so the
 	// frame it builds can borrow it through paint-only frames.
 	context.temp_allocator = temp_generation_begin(&h.temp_generations)
@@ -5198,6 +5201,9 @@ host_dispatch_window_event_inner :: proc(
 		h.needs_redraw = true
 		return true, false
 	}
+	if ev.type != .MOUSE_WHEEL && !scroll_flush_deferred_rebuild(h) {
+		return false, false
+	}
 	if h.control_drop_event_type != 0 && u32(ev.type) == h.control_drop_event_type {
 		return host_dispatch_control_drop_event(h, ev), false
 	}
@@ -5239,7 +5245,7 @@ host_dispatch_window_event_inner :: proc(
 		if menu_is_open(&h.menu) || control_popup_is_open(h) {
 			return true, has_next
 		}
-		scroll_consumed, scroll_ok := scroll_handle_wheel(h, ev)
+		scroll_consumed, scroll_ok := scroll_handle_wheel(h, ev, defer_rebuild = true)
 		if !scroll_ok {
 			return false, false
 		}
@@ -5248,6 +5254,10 @@ host_dispatch_window_event_inner :: proc(
 				h.needs_redraw = true
 			}
 			return true, has_next
+		}
+		// The app's zoom and wheel handlers read the frame.
+		if !scroll_flush_deferred_rebuild(h) {
+			return false, false
 		}
 		zoom_consumed, zoom_ok := host_dispatch_zoom_event_ex(h, ev)
 		if !zoom_ok {
@@ -5820,6 +5830,10 @@ run :: proc(app: App, opts: Run_Options = {}) -> int {
 			host_clear_control_cstrs(&h)
 		}
 
+		if running && !scroll_flush_deferred_rebuild(&h) {
+			exit_code = 1
+			running = false
+		}
 		if running {
 			hover_flush(&h)
 			if !host_sync_hover_target(&h) {

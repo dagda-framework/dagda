@@ -87,6 +87,10 @@ Scroll_State :: struct {
 	overscroll_override:  Maybe(bool),
 	os_momentum_override: Maybe(bool),
 	resolve_gen:          u64,
+	// A wheel event moved this container and its rebuild waits until the
+	// event loop runs out of wheel events (scroll_flush_deferred_rebuild).
+	rebuild_pending:      bool,
+	rebuild_pending_id:   dagda.Object_Id,
 }
 
 @(private = "package")
@@ -1091,7 +1095,7 @@ scroll_draw_bars :: proc(h: ^Host, scale_x, scale_y: f32) {
 // containers. Returns true if the event was consumed (and rebuilds if offset
 // changed).
 @(private = "package")
-scroll_handle_wheel :: proc(h: ^Host, ev: ^sdl.Event) -> (consumed: bool, ok: bool) {
+scroll_handle_wheel :: proc(h: ^Host, ev: ^sdl.Event, defer_rebuild := false) -> (consumed: bool, ok: bool) {
 	if len(h.frame.scroll_containers) == 0 || menu_is_open(&h.menu) || control_popup_is_open(h) {
 		return false, true
 	}
@@ -1127,6 +1131,14 @@ scroll_handle_wheel :: proc(h: ^Host, ev: ^sdl.Event) -> (consumed: bool, ok: bo
 			sc = redirected
 		}
 	}
+	// A deferred rebuild for another container: build it first, so this
+	// event is hit-tested and clamped against the frame that scroll made.
+	if h.scroll.rebuild_pending && h.scroll.rebuild_pending_id != sc.id {
+		if !scroll_flush_deferred_rebuild(h) {
+			return true, false
+		}
+		return scroll_handle_wheel(h, ev, defer_rebuild)
+	}
 	dx := ev.wheel.x
 	dy := ev.wheel.y
 	if ev.wheel.direction == .FLIPPED {
@@ -1139,17 +1151,24 @@ scroll_handle_wheel :: proc(h: ^Host, ev: ^sdl.Event) -> (consumed: bool, ok: bo
 	}
 
 	// Positive SDL wheel.y scrolls UP (decreasing offset.y); negative scrolls DOWN.
+	cur_x := sc.offset.x
 	cur_y := f64(sc.offset.y)
 	e := scroll_ensure_entry(&h.scroll, sc.id)
 	if e.vlist_initialized {
 		cur_y = e.offset_y_f64
 	}
+	if h.scroll.rebuild_pending {
+		// The frame still shows the offset before the deferred wheel events;
+		// the entry holds where they left it.
+		cur_x = e.offset.x
+		cur_y = e.vlist_initialized ? e.offset_y_f64 : f64(e.offset.y)
+	}
 	exact := is_exact_wheel_event(ev.wheel.which) || !h.scroll.physics_enabled || host_reduced_motion(h)
 	if exact {
-		next_x := sc.offset.x + dx * SCROLL_WHEEL_STEP
+		next_x := cur_x + dx * SCROLL_WHEEL_STEP
 		next_y := cur_y - f64(dy) * f64(SCROLL_WHEEL_STEP)
 		if host_scroll_set_offset_f64(h, sc.id, next_x, next_y) {
-			if !host_rebuild_frame(h) {
+			if !scroll_wheel_rebuild(h, sc.id, defer_rebuild) {
 				return true, false
 			}
 		}
@@ -1186,7 +1205,7 @@ scroll_handle_wheel :: proc(h: ^Host, ev: ^sdl.Event) -> (consumed: bool, ok: bo
 		max_y = max(dagda.virtual_heights_total(&e.heights) - f64(sc.viewport_canvas.height), 0)
 	}
 	prev_ox, prev_oy := e.physics.x.overscroll, e.physics.y.overscroll
-	next_x := f64(sc.offset.x)
+	next_x := f64(cur_x)
 	next_y := cur_y
 	if delta_x != 0 && (sc.max_offset.x > 0 || prev_ox != 0) {
 		next_x = dagda.scroll_axis_apply_delta(&e.physics.x, next_x, f64(sc.max_offset.x), f64(sc.viewport_canvas.width), delta_x, kind, dt_since_prev, cfg)
@@ -1201,7 +1220,7 @@ scroll_handle_wheel :: proc(h: ^Host, ev: ^sdl.Event) -> (consumed: bool, ok: bo
 	moved := host_scroll_set_offset_f64(h, sc.id, f32(next_x), next_y, keep_physics = true)
 	over_changed := math.abs(e.physics.x.overscroll - prev_ox) > 1e-4 || math.abs(e.physics.y.overscroll - prev_oy) > 1e-4
 	if moved || over_changed {
-		if !host_rebuild_frame(h) {
+		if !scroll_wheel_rebuild(h, sc.id, defer_rebuild) {
 			return true, false
 		}
 		h.needs_redraw = true
@@ -1209,6 +1228,35 @@ scroll_handle_wheel :: proc(h: ^Host, ev: ^sdl.Event) -> (consumed: bool, ok: bo
 		h.needs_redraw = true
 	}
 	return true, true
+}
+
+// scroll_wheel_rebuild rebuilds the frame after a wheel event moved
+// container id, or, when defer_rebuild is set, leaves the rebuild to
+// scroll_flush_deferred_rebuild. A trackpad sends hundreds of small events a
+// second; one rebuild per event costs more than the events' interval on a
+// large page, and the loop never got to present (#455).
+@(private = "file")
+scroll_wheel_rebuild :: proc(h: ^Host, id: dagda.Object_Id, defer_rebuild: bool) -> bool {
+	if defer_rebuild {
+		h.scroll.rebuild_pending = true
+		h.scroll.rebuild_pending_id = id
+		h.needs_redraw = true
+		return true
+	}
+	return host_rebuild_frame(h)
+}
+
+// scroll_flush_deferred_rebuild runs the rebuild that deferred wheel events
+// left (scroll_wheel_rebuild). The host calls it before it dispatches any
+// other event and when the event loop runs out of events. Returns false only
+// if the rebuild failed.
+@(private = "package")
+scroll_flush_deferred_rebuild :: proc(h: ^Host) -> bool {
+	if !h.scroll.rebuild_pending {
+		return true
+	}
+	h.scroll.rebuild_pending = false
+	return host_rebuild_frame(h)
 }
 
 @(private = "file")
