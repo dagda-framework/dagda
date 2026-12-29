@@ -12,138 +12,16 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
-  linux-checks:
-    name: Linux x86_64 checks
+  linux-text:
+    name: "Linux: text, fields and rich text"
     runs-on: ubuntu-latest
-    # Runs in 60 to 90 minutes. A hung test suite once held this job for the six-hour default.
-    timeout-minutes: 120
+    timeout-minutes: 45
     steps:
       - name: Check out the repository
         uses: actions/checkout@v4
 
-      - name: Install SDL3, FreeType, a font, and the WebAssembly linker
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends weston xvfb xauth libsdl3-dev libfreetype-dev fonts-liberation fonts-nanum fonts-noto-core fonts-noto-cjk fonts-noto-color-emoji lld at-spi2-core dbus-x11 python3-gi gir1.2-atspi-2.0 libenchant-2-2 hunspell-en-us
-
-      - name: Install the pinned Odin compiler
-        run: bash scripts/setup-odin.sh
-
-      - name: Drive the custom chart and step an embedded canvas (#173)
-        env:
-          SDL_VIDEODRIVER: dummy
-          SDL_AUDIODRIVER: dummy
-          DAGDA_DAMAGE_CHECK: "1"
-        run: |
-          mkdir -p build
-          for app in custom-draw native-window embedded-canvas dagda-client; do
-            ./scripts/odin.sh build "examples/$app" -collection:dagda=. "-out:build/$app"
-          done
-          for app in custom-draw native-window embedded-canvas; do
-            ./scripts/odin.sh check "examples/$app" -collection:dagda=. -target:windows_amd64
-            ./scripts/odin.sh check "examples/$app" -collection:dagda=. -target:darwin_arm64
-          done
-          python3 examples/custom-draw/tests/e2e_custom_draw.py build/custom-draw build/dagda-client
-          python3 examples/native-window/tests/native_window.py build/native-window dummy
-          python3 examples/embedded-canvas/tests/embedded_canvas.py build/embedded-canvas
-          SDL_VIDEODRIVER=x11 xvfb-run -a python3 examples/native-window/tests/native_window.py build/native-window x11
-
-      - name: Run the canvas slide unit tests
-        run: ./scripts/odin.sh test examples/canvas-slide -collection:dagda=.
-
-      - name: Link a js_wasm32 consumer of Dagda core
-        run: |
-          ./scripts/odin.sh build tests/js-wasm32-consumer -collection:dagda=. -target:js_wasm32 -out:"$RUNNER_TEMP/dagda-consumer.wasm"
-          test -s "$RUNNER_TEMP/dagda-consumer.wasm"
-
-      - name: Run the first-app guide smoke test
-        run: python3 tests/docs/first_app_smoke.py
-
-      - name: Run the AGENTS.md and app-authoring skill smoke test
-        run: python3 tests/docs/agent_guide_smoke.py
-
-      - name: Run the Odin test suites
-        env:
-          SDL_VIDEODRIVER: dummy
-          SDL_AUDIODRIVER: dummy
-          DAGDA_REQUIRE_SHAPING_FONTS: "1"
-          # Installed font families by name (#219): Liberation Serif and Sans.
-          DAGDA_REQUIRE_FAMILY_FONTS: "1"
-        run: |
-          ./scripts/odin.sh test dagda -collection:dagda=.
-          # Test files stay out of app builds (#260): every dagda/ test file
-          # starts with #+test, and the compiler leaves such files out.
-          python3 tests/test-guards/check_test_guards.py
-          ./scripts/odin.sh test tests/bidi-conformance -collection:dagda=.
-          ./scripts/odin.sh test dagda/driver -collection:dagda=. -define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true
-          # App updates (#353): manifest, signature, versions, the worker and the AppImage install.
-          ./scripts/odin.sh test dagda/update -collection:dagda=. -define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true
-          # Windows installer engine (#426): payload, archive, planning, CLI aliases, and Windows type-check.
-          ./scripts/odin.sh test dagda/installer -collection:dagda=. -define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true
-          ./scripts/odin.sh check dagda/installer -no-entry-point -collection:dagda=. -target:windows_amd64
-          ./scripts/odin.sh check tools/dagda-setup -collection:dagda=. -target:windows_amd64
-          ./scripts/odin.sh test dagda/sdlhost -collection:dagda=. -define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true
-          # The whole host suite again in a development build with the
-          # in-window inspector and source locations compiled in (#184).
-          ./scripts/odin.sh test dagda/sdlhost -collection:dagda=. -define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true -define:DAGDA_INSPECTOR=true -define:DAGDA_SOURCE_LOCATIONS=true
-          ./scripts/odin.sh test dagda/controls -collection:dagda=. -define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true
-          python3 scripts/gen-html5-entities.py --check
-          ./scripts/odin.sh test dagda/markdown -collection:dagda=. -define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true
-          ./scripts/odin.sh test dagda/markdown -collection:dagda=. -o:speed -define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true
-          ./scripts/odin.sh check dagda/markdown -no-entry-point -collection:dagda=. -target:js_wasm32
-          ./scripts/odin.sh test dagda/markdown/view -collection:dagda=. -define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true
-          ./scripts/odin.sh test dagda/highlight -collection:dagda=. -define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true
-          ./scripts/odin.sh test dagda/codeview -collection:dagda=. -define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true
-          ./scripts/odin.sh test benchmarks/outline -collection:dagda=. -define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true
-          ./scripts/odin.sh test examples/title-model -collection:dagda=.
-          ./scripts/odin.sh test examples/title-driver -collection:dagda=.
-          ./scripts/odin.sh test examples/title-window -collection:dagda=.
-          ./scripts/odin.sh test examples/shared-text -collection:dagda=.
-          ./scripts/odin.sh test examples/multiline-text -collection:dagda=.
-          ./scripts/odin.sh test examples/bullet-text -collection:dagda=.
-          ./scripts/odin.sh test examples/paragraph-interleaving -collection:dagda=.
-          ./scripts/odin.sh test examples/action-origin -collection:dagda=.
-
-      - name: Update end-to-end (#353)
-        env:
-          SDL_VIDEODRIVER: dummy
-          SDL_AUDIODRIVER: dummy
-        run: |
-          python3 tests/packaging/test_update_manifest.py
-          python3 examples/updates/tests/updates_e2e_test.py
-
-      - name: Installer UI unit, snap, and driver tests (#427)
-        timeout-minutes: 5
-        env:
-          SDL_VIDEODRIVER: dummy
-          SDL_AUDIODRIVER: dummy
-          DAGDA_DAMAGE_CHECK: "1"
-        run: |
-          ./scripts/odin.sh test tools/installer-ui -collection:dagda=. -define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true
-          ./scripts/odin.sh check tools/installer-ui -collection:dagda=. -target:windows_amd64
-          ./scripts/odin.sh check tools/installer-ui -collection:dagda=. -target:darwin_arm64
-          python3 tools/installer-ui/tests/e2e_installer_ui.py
-
-      - name: Verify read-only driver inspection does not rebuild or redraw offscreen (#212)
-        env:
-          SDL_VIDEODRIVER: offscreen
-          SDL_RENDER_DRIVER: software
-          SDL_AUDIODRIVER: dummy
-        run: ./scripts/odin.sh test dagda/sdlhost -collection:dagda=. -define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true -define:ODIN_TEST_NAMES=sdlhost.test_readonly_driver_inspect_does_not_rebuild_or_redraw
-
-      - name: Check drop shadow parity on OpenGL and the cost of resizing a shadowed panel (#310)
-        env:
-          SDL_AUDIODRIVER: dummy
-        run: |
-          SDL_VIDEODRIVER=offscreen DAGDA_GPU_RENDERER=opengl ./scripts/odin.sh test dagda/sdlhost -collection:dagda=. -define:ODIN_TEST_INLINE=true -define:ODIN_TEST_NAMES=sdlhost.test_shadow_gpu_parity
-          SDL_VIDEODRIVER=dummy ./scripts/odin.sh test dagda/sdlhost -collection:dagda=. -o:speed -define:DAGDA_SHADOW_BENCH=true -define:ODIN_TEST_NAMES=sdlhost.test_shadow_resize_frame_time,sdlhost.test_shadow_many_cards_bench
-
-      - name: Verify unfocused text field border styling and suppression offscreen (#239)
-        env:
-          SDL_VIDEODRIVER: offscreen
-          SDL_RENDER_DRIVER: software
-          SDL_AUDIODRIVER: dummy
-        run: ./scripts/odin.sh test dagda/sdlhost -collection:dagda=. -define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true -define:ODIN_TEST_NAMES=sdlhost.test_unfocused_field_border_colors_and_suppression,sdlhost.test_unfocused_field_border_preserves_focused_caret_and_ime
+      - name: Install SDL3, FreeType, fonts, the Odin compiler and dagda-client
+        uses: ./.github/actions/linux-setup
 
       - name: Check UAX #9 against the complete Unicode 17.0.0 conformance files
         run: |
@@ -171,54 +49,10 @@ jobs:
           python3 examples/smooth-text/tests/e2e_smooth_text.py
           SDL_VIDEODRIVER=wayland DAGDA_GPU_RENDERER=opengl ./scripts/odin.sh test dagda/sdlhost -collection:dagda=. -define:ODIN_TEST_NAMES=sdlhost.test_tinted_overlapping_quads,sdlhost.test_smooth_text_gpu_parity,sdlhost.test_lcd_text_gpu_parity
 
-      - name: Verify dirty-region partial repaints and DAGDA_DAMAGE_CHECK (#363)
-        env:
-          SDL_VIDEODRIVER: dummy
-          SDL_AUDIODRIVER: dummy
-          DAGDA_DAMAGE_CHECK: "1"
-        run: |
-          python3 examples/dirty-regions/tests/e2e_dirty_regions.py
-          python3 examples/counter/tests/acceptance_test.py
-          # Windows display scale (#435), forced with DAGDA_CONTENT_SCALE.
-          python3 examples/counter/tests/e2e_content_scale.py
-          # New windows fit on their display (#446): never under dummy; under X11 they do.
-          python3 examples/counter/tests/e2e_window_fit.py
-          SDL_VIDEODRIVER=x11 xvfb-run -a python3 examples/counter/tests/e2e_window_fit.py
-          python3 examples/field-menu/tests/e2e_field_menu.py
-          python3 examples/popovers/tests/e2e_popovers.py
-          python3 examples/surfaces/tests/e2e_surfaces.py
-          python3 examples/shadows/tests/e2e_shadows.py
-          python3 examples/backdrop-blur/tests/e2e_backdrop_blur.py
-          python3 examples/chrome-surfaces/tests/e2e_chrome_surfaces.py
-          python3 examples/animated-panel/tests/e2e_animated_panel.py
-          python3 examples/spring-switch/tests/e2e_spring_switch.py
-          python3 examples/inline-links/tests/e2e_inline_links.py
-          python3 examples/label-selection/tests/e2e_label_selection.py
-          python3 examples/masked-fields/tests/e2e_masked_fields.py
-          python3 examples/field-styles/tests/e2e_field_styles.py
-          python3 examples/multiwindow/tests/e2e_multiwindow.py
-          python3 tests/scripts/run_scripts.py --only counter,menu-bar,box-edit,file-shortcuts,paragraph-interleaving,paragraph-inspector,stable-ids build/scripts-damage-check
-
       - name: Check colour emoji editing and software/OpenGL pixels at 1x and 2x
         env:
           DAGDA_DAMAGE_CHECK: "1"
         run: python3 examples/colour-emoji/tests/e2e_colour_emoji.py
-
-      - name: Check filled curves and fractional rectangle parity on software and OpenGL (#319, #329)
-        env:
-          DAGDA_DAMAGE_CHECK: "1"
-        run: |
-          export XDG_RUNTIME_DIR="$(mktemp -d)"
-          export WAYLAND_DISPLAY=dagda-parity DAGDA_GPU_VIDEO=wayland
-          weston --backend=headless --width=1920 --height=1344 --scale=2 --socket="$WAYLAND_DISPLAY" --idle-time=0 >"$RUNNER_TEMP/weston-parity.log" 2>&1 &
-          compositor=$!
-          trap 'kill "$compositor" || true' EXIT
-          for i in $(seq 100); do [ -S "$XDG_RUNTIME_DIR/$WAYLAND_DISPLAY" ] && break; sleep 0.1; done
-          SDL_VIDEODRIVER=wayland python3 examples/native-window/tests/native_window.py build/native-window wayland
-          python3 examples/renderer-parity/tests/e2e_renderer_parity.py
-          SDL_VIDEODRIVER=offscreen DAGDA_GPU_RENDERER=opengl ./scripts/odin.sh test dagda/sdlhost -collection:dagda=. -define:ODIN_TEST_INLINE=true -define:ODIN_TEST_NAMES=sdlhost.test_renderer_parity_gpu,sdlhost.test_custom_layer_gpu,sdlhost.test_continuous_corners_gpu_parity,sdlhost.test_backdrop_blur_opengl_live
-          python3 examples/continuous-corners/tests/e2e_continuous_corners.py
-          python3 benchmarks/renderer-parity/run.py
 
       - name: Compare Linux emoji shaping against HarfBuzz oracle (#362)
         env:
@@ -244,14 +78,6 @@ jobs:
             SDL_VIDEODRIVER="$backend" python3 examples/shaped-text/tests/e2e_shaped_wrap.py
           done
 
-      - name: Run the focus scopes acceptance test on both headless backends
-        env:
-          SDL_AUDIODRIVER: dummy
-        run: |
-          for backend in dummy offscreen; do
-            SDL_VIDEODRIVER="$backend" python3 examples/focus-scopes/tests/e2e_focus_scopes.py
-          done
-
       - name: Run the find bar selection acceptance test on both headless backends (#290)
         timeout-minutes: 5
         env:
@@ -259,33 +85,6 @@ jobs:
         run: |
           for backend in dummy offscreen; do
             SDL_VIDEODRIVER="$backend" python3 examples/find-bar/tests/e2e_find_bar.py
-          done
-
-      - name: Run the region focus (F6) acceptance test on both headless backends (#284)
-        timeout-minutes: 5
-        env:
-          SDL_AUDIODRIVER: dummy
-        run: |
-          for backend in dummy offscreen; do
-            SDL_VIDEODRIVER="$backend" python3 examples/region-focus/tests/e2e_region_focus.py
-          done
-
-      - name: Run the keymap acceptance test on both headless backends (#178)
-        timeout-minutes: 5
-        env:
-          SDL_AUDIODRIVER: dummy
-        run: |
-          for backend in dummy offscreen; do
-            SDL_VIDEODRIVER="$backend" python3 examples/keymap/tests/e2e_keymap.py
-          done
-
-      - name: Run the field-keys acceptance test on both headless backends (#289)
-        timeout-minutes: 5
-        env:
-          SDL_AUDIODRIVER: dummy
-        run: |
-          for backend in dummy offscreen; do
-            SDL_VIDEODRIVER="$backend" python3 examples/field-keys/tests/e2e_field_keys.py
           done
 
       - name: Run the masked-fields acceptance test on both headless backends (#347)
@@ -320,60 +119,6 @@ jobs:
             SDL_VIDEODRIVER="$backend" python3 examples/field-styles/tests/e2e_field_styles.py
           done
 
-      - name: Run the display-targets acceptance test on both headless backends (#297)
-        timeout-minutes: 5
-        env:
-          SDL_AUDIODRIVER: dummy
-        run: |
-          for backend in dummy offscreen; do
-            SDL_VIDEODRIVER="$backend" python3 examples/display-targets/tests/e2e_display_targets.py
-          done
-
-      - name: Run the counter diagnostics logs/perf/prefer acceptance test (#169)
-        timeout-minutes: 5
-        env:
-          SDL_AUDIODRIVER: dummy
-        run: |
-          for backend in dummy offscreen; do
-            SDL_VIDEODRIVER="$backend" python3 examples/counter/tests/e2e_diagnostics.py
-          done
-
-      - name: Run the host CLI flag filtering acceptance test (#242)
-        timeout-minutes: 5
-        env:
-          SDL_AUDIODRIVER: dummy
-        run: |
-          for backend in dummy offscreen; do
-            SDL_VIDEODRIVER="$backend" python3 examples/app-args/tests/e2e_app_args.py
-          done
-
-      - name: Run the URL scheme and single-instance acceptance test (#350)
-        timeout-minutes: 5
-        env:
-          SDL_AUDIODRIVER: dummy
-        run: |
-          for backend in dummy offscreen; do
-            SDL_VIDEODRIVER="$backend" python3 examples/url-scheme/tests/e2e_url_scheme.py
-          done
-
-      - name: Run the menu mnemonics and KeyTips acceptance test (#245)
-        timeout-minutes: 5
-        env:
-          SDL_AUDIODRIVER: dummy
-        run: |
-          for backend in dummy offscreen; do
-            SDL_VIDEODRIVER="$backend" python3 examples/keytips/tests/e2e_keytips.py
-          done
-
-      - name: Run the KeyTip levels acceptance test (#322)
-        timeout-minutes: 5
-        env:
-          SDL_AUDIODRIVER: dummy
-        run: |
-          for backend in dummy offscreen; do
-            SDL_VIDEODRIVER="$backend" python3 examples/keytip-levels/tests/e2e_keytip_levels.py
-          done
-
       - name: Run the word editing acceptance test on both headless backends
         env:
           SDL_AUDIODRIVER: dummy
@@ -396,14 +141,6 @@ jobs:
         run: |
           for backend in dummy offscreen; do
             SDL_VIDEODRIVER="$backend" python3 examples/field-menu/tests/e2e_field_menu.py
-          done
-
-      - name: Run the popovers acceptance test on both headless backends (#346)
-        env:
-          SDL_AUDIODRIVER: dummy
-        run: |
-          for backend in dummy offscreen; do
-            SDL_VIDEODRIVER="$backend" python3 examples/popovers/tests/e2e_popovers.py
           done
 
       - name: Run the spell-check acceptance test on both headless backends (#158)
@@ -440,120 +177,255 @@ jobs:
             ./scripts/odin.sh test examples/title-window -collection:dagda=. -define:ODIN_TEST_NAMES=main.test_title_field_caret_pixels
           done
 
-      - name: Run the Linux AT-SPI2 accessibility acceptance test
-        run: python3 examples/accessibility/tests/acceptance_test.py
+      - name: Check automatic text cursors
+        env:
+          SDL_AUDIODRIVER: dummy
+        run: |
+          SDL_VIDEODRIVER=dummy python3 dagda/sdlhost/tests/editable_cursor_test.py
+          SDL_VIDEODRIVER=offscreen python3 dagda/sdlhost/tests/editable_cursor_test.py
 
-      - name: Run the POSIX signal lifecycle regression
+      - name: Run the shared-text multi-element test
         env:
           SDL_VIDEODRIVER: dummy
           SDL_AUDIODRIVER: dummy
-        run: python3 dagda/sdlhost/tests/signal_lifecycle_test.py
+        run: python3 examples/shared-text/tests/e2e_shared_text.py build/shared-text-capture
 
-      - name: Run the idle signal wake regression (#487)
+      - name: Run the multiline text acceptance test
+        env:
+          MULTILINE: "1"
+          SDL_VIDEODRIVER: dummy
+          SDL_AUDIODRIVER: dummy
+        run: python3 examples/multiline-text/tests/e2e_multiline_text.py
+
+      - name: Run the bullet text acceptance test
         env:
           SDL_AUDIODRIVER: dummy
-        run: python3 dagda/sdlhost/tests/idle_signal_wake_test.py
-
-      - name: Run the idle driver wake regression (#487)
-        env:
-          SDL_AUDIODRIVER: dummy
-        run: python3 dagda/sdlhost/tests/driver_wake_test.py
-
-      - name: Run the idle accessibility bus wake regression (#487)
-        env:
-          SDL_AUDIODRIVER: dummy
-        run: python3 dagda/sdlhost/tests/a11y_idle_wake_test.py
-
-      - name: Run the virtual-list 10,000-row scroll acceptance test (#154)
-        env:
-          SDL_AUDIODRIVER: dummy
-          NO_AT_BRIDGE: "1"
         run: |
-          SDL_VIDEODRIVER=dummy python3 examples/virtual-list/tests/e2e_virtual_list.py
-          SDL_VIDEODRIVER=offscreen python3 examples/virtual-list/tests/e2e_virtual_list.py
+          SDL_VIDEODRIVER=dummy python3 examples/bullet-text/tests/e2e_bullet_text.py
+          SDL_VIDEODRIVER=offscreen python3 examples/bullet-text/tests/e2e_bullet_text.py
 
-      - name: Build and drive the 100,000-row data table from its guide (#410)
+      - name: Run the styled text acceptance test
+        env:
+          SDL_AUDIODRIVER: dummy
+        run: |
+          SDL_VIDEODRIVER=dummy python3 examples/styled-text/tests/e2e_styled_text.py
+          SDL_VIDEODRIVER=offscreen python3 examples/styled-text/tests/e2e_styled_text.py
+          SDL_VIDEODRIVER=dummy DAGDA_DAMAGE_CHECK=1 python3 examples/styled-text/tests/e2e_variable_styles.py
+          SDL_VIDEODRIVER=dummy python3 examples/paragraph-indents/tests/e2e_paragraph_indents.py
+          SDL_VIDEODRIVER=offscreen python3 examples/paragraph-indents/tests/e2e_paragraph_indents.py
+
+      - name: Run the letter spacing and strikethrough acceptance test (#323)
+        env:
+          SDL_AUDIODRIVER: dummy
+        run: |
+          ./scripts/odin.sh check examples/text-spacing -collection:dagda=. -target:darwin_arm64
+          ./scripts/odin.sh check examples/text-spacing -collection:dagda=. -target:windows_amd64
+          SDL_VIDEODRIVER=dummy python3 examples/text-spacing/tests/e2e_text_spacing.py
+          SDL_VIDEODRIVER=offscreen python3 examples/text-spacing/tests/e2e_text_spacing.py
+
+      - name: Run the justify and paragraph spacing acceptance test (#323)
+        env:
+          SDL_AUDIODRIVER: dummy
+        run: |
+          ./scripts/odin.sh check examples/paragraph-spacing -collection:dagda=. -target:darwin_arm64
+          ./scripts/odin.sh check examples/paragraph-spacing -collection:dagda=. -target:windows_amd64
+          SDL_VIDEODRIVER=dummy python3 examples/paragraph-spacing/tests/e2e_paragraph_spacing.py
+          SDL_VIDEODRIVER=offscreen python3 examples/paragraph-spacing/tests/e2e_paragraph_spacing.py
+
+      - name: Run the vertical text anchoring acceptance test (#323)
+        env:
+          SDL_AUDIODRIVER: dummy
+        run: |
+          ./scripts/odin.sh check examples/text-anchoring -collection:dagda=. -target:darwin_arm64
+          ./scripts/odin.sh check examples/text-anchoring -collection:dagda=. -target:windows_amd64
+          SDL_VIDEODRIVER=dummy python3 examples/text-anchoring/tests/e2e_text_anchoring.py
+          SDL_VIDEODRIVER=offscreen python3 examples/text-anchoring/tests/e2e_text_anchoring.py
+
+      - name: Run the find highlights acceptance test (#291)
+        env:
+          SDL_AUDIODRIVER: dummy
+        run: |
+          ./scripts/odin.sh check examples/find-highlights -collection:dagda=. -target:darwin_arm64
+          ./scripts/odin.sh check examples/find-highlights -collection:dagda=. -target:windows_amd64
+          SDL_VIDEODRIVER=dummy python3 examples/find-highlights/tests/e2e_find_highlights.py
+          SDL_VIDEODRIVER=offscreen python3 examples/find-highlights/tests/e2e_find_highlights.py
+
+      - name: Run the selectable read-only labels acceptance test (#341)
+        env:
+          SDL_AUDIODRIVER: dummy
+        run: |
+          ./scripts/odin.sh check examples/label-selection -collection:dagda=. -target:darwin_arm64
+          ./scripts/odin.sh check examples/label-selection -collection:dagda=. -target:windows_amd64
+          SDL_VIDEODRIVER=dummy python3 examples/label-selection/tests/e2e_label_selection.py
+          SDL_VIDEODRIVER=offscreen python3 examples/label-selection/tests/e2e_label_selection.py
+
+      - name: Run the inline links, mentions, strikethrough and image runs acceptance test (#342)
+        env:
+          SDL_AUDIODRIVER: dummy
+        run: |
+          ./scripts/odin.sh check examples/inline-links -collection:dagda=. -target:darwin_arm64
+          ./scripts/odin.sh check examples/inline-links -collection:dagda=. -target:windows_amd64
+          SDL_VIDEODRIVER=dummy python3 examples/inline-links/tests/e2e_inline_links.py
+          SDL_VIDEODRIVER=offscreen python3 examples/inline-links/tests/e2e_inline_links.py
+
+      - name: Run the mention chips acceptance test (#460)
+        env:
+          SDL_AUDIODRIVER: dummy
+        run: |
+          ./scripts/odin.sh check examples/mention-chips -collection:dagda=. -target:darwin_arm64
+          ./scripts/odin.sh check examples/mention-chips -collection:dagda=. -target:windows_amd64
+          SDL_VIDEODRIVER=dummy DAGDA_DAMAGE_CHECK=1 python3 examples/mention-chips/tests/e2e_mention_chips.py
+          SDL_VIDEODRIVER=offscreen DAGDA_DAMAGE_CHECK=1 python3 examples/mention-chips/tests/e2e_mention_chips.py
+
+      - name: Run the native Markdown view acceptance test (#408)
+        env:
+          SDL_AUDIODRIVER: dummy
+        run: |
+          ./scripts/odin.sh check examples/markdown-view -collection:dagda=. -target:darwin_arm64
+          ./scripts/odin.sh check examples/markdown-view -collection:dagda=. -target:windows_amd64
+          SDL_VIDEODRIVER=dummy DAGDA_DAMAGE_CHECK=1 python3 examples/markdown-view/tests/e2e_markdown_view.py
+          SDL_VIDEODRIVER=offscreen DAGDA_DAMAGE_CHECK=1 python3 examples/markdown-view/tests/e2e_markdown_view.py
+          python3 examples/markdown-view/tests/atspi_inline_images_test.py
+
+      - name: Run the font families acceptance test
+        env:
+          SDL_AUDIODRIVER: dummy
+        run: |
+          ./scripts/odin.sh build examples/font-families -collection:dagda=. -out:build/font-families
+          SDL_VIDEODRIVER=dummy python3 examples/font-families/tests/e2e_font_families.py --no-build
+          SDL_VIDEODRIVER=offscreen python3 examples/font-families/tests/e2e_font_families.py --no-build
+
+      - name: Run the label style pixel acceptance test
         env:
           SDL_VIDEODRIVER: dummy
           SDL_AUDIODRIVER: dummy
-          NO_AT_BRIDGE: "1"
         run: |
-          python3 - <<'PYTHON'
-          import pathlib, re, subprocess
-          guide = pathlib.Path("docs/data-table.md").read_text()
-          commands, = re.findall(r"^```sh\n(.*?)^```$", guide, re.M | re.S)
-          subprocess.run(["bash", "-eu", "-c", commands], check=True)
-          PYTHON
-          DAGDA_DAMAGE_CHECK=1 python3 examples/data-table/tests/e2e_data_table.py
-          SDL_VIDEODRIVER=offscreen DAGDA_DAMAGE_CHECK=1 python3 examples/data-table/tests/e2e_data_table.py
+          python3 examples/label-style/tests/e2e_label_style.py
+          SDL_VIDEODRIVER=offscreen python3 examples/label-style/tests/e2e_label_style.py
 
-      - name: Run the variable-height virtual list 100,000-row acceptance test (#340)
+      - name: Run the label inset acceptance test (#241)
+        env:
+          SDL_VIDEODRIVER: dummy
+          SDL_AUDIODRIVER: dummy
+        run: |
+          python3 examples/label-inset/tests/e2e_label_inset.py
+          SDL_VIDEODRIVER=offscreen LABEL_INSET_SKIP_VERIFY=1 python3 examples/label-inset/tests/e2e_label_inset.py
+
+      - name: Run the editing focus restore acceptance test
+        env:
+          SDL_VIDEODRIVER: dummy
+          SDL_AUDIODRIVER: dummy
+        run: |
+          python3 examples/focus-restore/tests/e2e_focus_restore.py
+          SDL_VIDEODRIVER=offscreen python3 examples/focus-restore/tests/e2e_focus_restore.py
+
+      - name: Run the text selection observer acceptance test
+        env:
+          SDL_VIDEODRIVER: dummy
+          SDL_AUDIODRIVER: dummy
+        run: |
+          python3 examples/selection-observer/tests/e2e_selection_observer.py
+          SDL_VIDEODRIVER=offscreen python3 examples/selection-observer/tests/e2e_selection_observer.py
+
+      - name: Run the styled edit boundaries acceptance test
         env:
           SDL_AUDIODRIVER: dummy
-          NO_AT_BRIDGE: "1"
         run: |
-          ./scripts/odin.sh check examples/variable-virtual-list -collection:dagda=. -target:darwin_arm64
-          ./scripts/odin.sh check examples/variable-virtual-list -collection:dagda=. -target:windows_amd64
-          SDL_VIDEODRIVER=dummy python3 examples/variable-virtual-list/tests/e2e_variable_virtual_list.py
-          SDL_VIDEODRIVER=offscreen python3 examples/variable-virtual-list/tests/e2e_variable_virtual_list.py
+          ./scripts/odin.sh test examples/styled-edit -collection:dagda=. -define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true
+          SDL_VIDEODRIVER=dummy python3 examples/styled-edit/tests/e2e_styled_edit.py
+          SDL_VIDEODRIVER=offscreen python3 examples/styled-edit/tests/e2e_styled_edit.py
 
-      - name: Run the code view acceptance test and 100k-line benchmark smoke (#409)
+      - name: Run the writer toolbar acceptance test
         env:
           SDL_AUDIODRIVER: dummy
-          NO_AT_BRIDGE: "1"
         run: |
-          ./scripts/odin.sh check dagda/highlight -collection:dagda=. -no-entry-point -target:js_wasm32
-          ./scripts/odin.sh check examples/code-view -collection:dagda=. -target:darwin_arm64
-          ./scripts/odin.sh check examples/code-view -collection:dagda=. -target:windows_amd64
-          SDL_VIDEODRIVER=dummy python3 examples/code-view/tests/e2e_code_view.py
-          SDL_VIDEODRIVER=dummy DAGDA_DAMAGE_CHECK=1 python3 examples/code-view/tests/e2e_code_view.py
-          SDL_VIDEODRIVER=offscreen python3 examples/code-view/tests/e2e_code_view.py
-          python3 benchmarks/code-view/measure.py --rows 100000 --samples 15 --max-p95-ms 16.67
+          ./scripts/odin.sh test examples/writer-toolbar -collection:dagda=. -define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true
+          SDL_VIDEODRIVER=dummy python3 examples/writer-toolbar/tests/e2e_writer_toolbar.py
+          SDL_VIDEODRIVER=offscreen python3 examples/writer-toolbar/tests/e2e_writer_toolbar.py
 
-      - name: Run the hover-actions reveal-on-hover acceptance test (#400)
+  linux-pixels:
+    name: "Linux: drawing, pixels and GPU parity"
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - name: Check out the repository
+        uses: actions/checkout@v4
+
+      - name: Install SDL3, FreeType, fonts, the Odin compiler and dagda-client
+        uses: ./.github/actions/linux-setup
+
+      - name: Drive the custom chart and step an embedded canvas (#173)
+        env:
+          SDL_VIDEODRIVER: dummy
+          SDL_AUDIODRIVER: dummy
+          DAGDA_DAMAGE_CHECK: "1"
+        run: |
+          mkdir -p build
+          for app in custom-draw native-window embedded-canvas dagda-client; do
+            ./scripts/odin.sh build "examples/$app" -collection:dagda=. "-out:build/$app"
+          done
+          for app in custom-draw native-window embedded-canvas; do
+            ./scripts/odin.sh check "examples/$app" -collection:dagda=. -target:windows_amd64
+            ./scripts/odin.sh check "examples/$app" -collection:dagda=. -target:darwin_arm64
+          done
+          python3 examples/custom-draw/tests/e2e_custom_draw.py build/custom-draw build/dagda-client
+          python3 examples/native-window/tests/native_window.py build/native-window dummy
+          python3 examples/embedded-canvas/tests/embedded_canvas.py build/embedded-canvas
+          SDL_VIDEODRIVER=x11 xvfb-run -a python3 examples/native-window/tests/native_window.py build/native-window x11
+
+      - name: Run the canvas slide unit tests
+        run: ./scripts/odin.sh test examples/canvas-slide -collection:dagda=.
+
+      - name: Check drop shadow parity on OpenGL and the cost of resizing a shadowed panel (#310)
         env:
           SDL_AUDIODRIVER: dummy
-          NO_AT_BRIDGE: "1"
         run: |
-          ./scripts/odin.sh check examples/hover-actions -collection:dagda=. -target:darwin_arm64
-          ./scripts/odin.sh check examples/hover-actions -collection:dagda=. -target:windows_amd64
-          SDL_VIDEODRIVER=dummy python3 examples/hover-actions/tests/e2e_hover_actions.py
-          SDL_VIDEODRIVER=dummy DAGDA_DAMAGE_CHECK=1 python3 examples/hover-actions/tests/e2e_hover_actions.py
-          SDL_VIDEODRIVER=offscreen python3 examples/hover-actions/tests/e2e_hover_actions.py
+          SDL_VIDEODRIVER=offscreen DAGDA_GPU_RENDERER=opengl ./scripts/odin.sh test dagda/sdlhost -collection:dagda=. -define:ODIN_TEST_INLINE=true -define:ODIN_TEST_NAMES=sdlhost.test_shadow_gpu_parity
+          SDL_VIDEODRIVER=dummy ./scripts/odin.sh test dagda/sdlhost -collection:dagda=. -o:speed -define:DAGDA_SHADOW_BENCH=true -define:ODIN_TEST_NAMES=sdlhost.test_shadow_resize_frame_time,sdlhost.test_shadow_many_cards_bench
 
-      - name: Run the filter-search 100,000-row background task acceptance test (#160)
-        timeout-minutes: 5
+      - name: Verify dirty-region partial repaints and DAGDA_DAMAGE_CHECK (#363)
         env:
+          SDL_VIDEODRIVER: dummy
           SDL_AUDIODRIVER: dummy
-          NO_AT_BRIDGE: "1"
+          DAGDA_DAMAGE_CHECK: "1"
         run: |
-          ./scripts/odin.sh check examples/filter-search -collection:dagda=. -target:darwin_arm64
-          ./scripts/odin.sh check examples/filter-search -collection:dagda=. -target:windows_amd64
-          SDL_VIDEODRIVER=dummy python3 examples/filter-search/tests/e2e_filter_search.py
-          SDL_VIDEODRIVER=dummy DAGDA_DAMAGE_CHECK=1 python3 examples/filter-search/tests/e2e_filter_search.py
-          SDL_VIDEODRIVER=offscreen python3 examples/filter-search/tests/e2e_filter_search.py
+          python3 examples/dirty-regions/tests/e2e_dirty_regions.py
+          python3 examples/counter/tests/acceptance_test.py
+          # Windows display scale (#435), forced with DAGDA_CONTENT_SCALE.
+          python3 examples/counter/tests/e2e_content_scale.py
+          # New windows fit on their display (#446): never under dummy; under X11 they do.
+          python3 examples/counter/tests/e2e_window_fit.py
+          SDL_VIDEODRIVER=x11 xvfb-run -a python3 examples/counter/tests/e2e_window_fit.py
+          python3 examples/field-menu/tests/e2e_field_menu.py
+          python3 examples/popovers/tests/e2e_popovers.py
+          python3 examples/surfaces/tests/e2e_surfaces.py
+          python3 examples/shadows/tests/e2e_shadows.py
+          python3 examples/backdrop-blur/tests/e2e_backdrop_blur.py
+          python3 examples/chrome-surfaces/tests/e2e_chrome_surfaces.py
+          python3 examples/animated-panel/tests/e2e_animated_panel.py
+          python3 examples/spring-switch/tests/e2e_spring_switch.py
+          python3 examples/inline-links/tests/e2e_inline_links.py
+          python3 examples/label-selection/tests/e2e_label_selection.py
+          python3 examples/masked-fields/tests/e2e_masked_fields.py
+          python3 examples/field-styles/tests/e2e_field_styles.py
+          python3 examples/multiwindow/tests/e2e_multiwindow.py
+          python3 tests/scripts/run_scripts.py --only counter,menu-bar,box-edit,file-shortcuts,paragraph-interleaving,paragraph-inspector,stable-ids build/scripts-damage-check
 
-      - name: Run appearance and beside-live-window export acceptance tests (#170, #288)
+      - name: Check filled curves and fractional rectangle parity on software and OpenGL (#319, #329)
         env:
-          SDL_AUDIODRIVER: dummy
-          NO_AT_BRIDGE: "1"
+          DAGDA_DAMAGE_CHECK: "1"
         run: |
-          SDL_VIDEODRIVER=dummy python3 examples/appearance/tests/e2e_appearance.py
-          SDL_VIDEODRIVER=offscreen python3 examples/appearance/tests/e2e_appearance.py
-
-      - name: Run the desktop palette acceptance test (#308)
-        env:
-          SDL_AUDIODRIVER: dummy
-          NO_AT_BRIDGE: "1"
-        run: |
-          SDL_VIDEODRIVER=dummy python3 examples/desktop-palette/tests/e2e_desktop_palette.py
-          SDL_VIDEODRIVER=offscreen python3 examples/desktop-palette/tests/e2e_desktop_palette.py
-
-      - name: Run the MIME clipboard and control-stdin file-drop acceptance test (#214)
-        env:
-          SDL_AUDIODRIVER: dummy
-          NO_AT_BRIDGE: "1"
-        run: python3 examples/clipboard-drop/tests/e2e_clipboard_drop.py
+          export XDG_RUNTIME_DIR="$(mktemp -d)"
+          export WAYLAND_DISPLAY=dagda-parity DAGDA_GPU_VIDEO=wayland
+          weston --backend=headless --width=1920 --height=1344 --scale=2 --socket="$WAYLAND_DISPLAY" --idle-time=0 >"$RUNNER_TEMP/weston-parity.log" 2>&1 &
+          compositor=$!
+          trap 'kill "$compositor" || true' EXIT
+          for i in $(seq 100); do [ -S "$XDG_RUNTIME_DIR/$WAYLAND_DISPLAY" ] && break; sleep 0.1; done
+          SDL_VIDEODRIVER=wayland python3 examples/native-window/tests/native_window.py build/native-window wayland
+          python3 examples/renderer-parity/tests/e2e_renderer_parity.py
+          SDL_VIDEODRIVER=offscreen DAGDA_GPU_RENDERER=opengl ./scripts/odin.sh test dagda/sdlhost -collection:dagda=. -define:ODIN_TEST_INLINE=true -define:ODIN_TEST_NAMES=sdlhost.test_renderer_parity_gpu,sdlhost.test_custom_layer_gpu,sdlhost.test_continuous_corners_gpu_parity,sdlhost.test_backdrop_blur_opengl_live
+          python3 examples/continuous-corners/tests/e2e_continuous_corners.py
+          python3 benchmarks/renderer-parity/run.py
 
       - name: Run the animated-panel transitions acceptance test (#161, #438)
         env:
@@ -593,6 +465,159 @@ jobs:
           SDL_AUDIODRIVER: dummy
           NO_AT_BRIDGE: "1"
         run: python3 examples/spring-switch/tests/e2e_spring_switch.py
+
+      - name: Run the canvas zoom acceptance test
+        env:
+          SDL_AUDIODRIVER: dummy
+        run: |
+          SDL_VIDEODRIVER=dummy python3 examples/canvas-zoom/tests/e2e_canvas_zoom.py
+          SDL_VIDEODRIVER=offscreen python3 examples/canvas-zoom/tests/e2e_canvas_zoom.py
+
+      - name: Run the element rotation acceptance test
+        env:
+          SDL_AUDIODRIVER: dummy
+        run: |
+          SDL_VIDEODRIVER=dummy python3 examples/element-rotation/tests/e2e_element_rotation.py
+          SDL_VIDEODRIVER=offscreen python3 examples/element-rotation/tests/e2e_element_rotation.py
+
+      - name: Check shape and image pixels and gestures
+        env:
+          SDL_AUDIODRIVER: dummy
+        run: |
+          SDL_VIDEODRIVER=dummy python3 examples/shapes/tests/e2e_shapes.py
+          SDL_VIDEODRIVER=offscreen python3 examples/shapes/tests/e2e_shapes.py
+          python3 examples/smooth-curves/tests/e2e_smooth_curves.py
+          SDL_VIDEODRIVER=dummy python3 examples/tool-cursors/tests/e2e_tool_cursors.py
+          SDL_VIDEODRIVER=offscreen python3 examples/tool-cursors/tests/e2e_tool_cursors.py
+          SDL_VIDEODRIVER=dummy python3 examples/dashed-strokes/tests/e2e_dashed_strokes.py
+          SDL_VIDEODRIVER=offscreen python3 examples/dashed-strokes/tests/e2e_dashed_strokes.py
+          python3 examples/gradients/tests/e2e_gradients.py
+          python3 examples/shadows/tests/e2e_shadows.py
+          python3 examples/image-fills/tests/e2e_image_fills.py
+          python3 examples/surfaces/tests/e2e_surfaces.py
+          python3 examples/smooth-images/tests/e2e_smooth_images.py
+          python3 examples/image-formats/tests/e2e_image_formats.py
+          python3 examples/text-on-path/tests/e2e_text_on_path.py
+          SDL_VIDEODRIVER=dummy python3 examples/canvas-wheel/tests/e2e_canvas_wheel.py
+          SDL_VIDEODRIVER=offscreen python3 examples/canvas-wheel/tests/e2e_canvas_wheel.py
+
+      - name: Run the layout containers acceptance test, GPU parity, and cross-target check (#338)
+        env:
+          SDL_AUDIODRIVER: dummy
+        run: |
+          ./scripts/odin.sh check examples/layout-containers -collection:dagda=. -target:darwin_arm64
+          ./scripts/odin.sh check examples/layout-containers -collection:dagda=. -target:windows_amd64
+          SDL_VIDEODRIVER=offscreen DAGDA_GPU_RENDERER=opengl ./scripts/odin.sh test dagda/sdlhost -collection:dagda=. -define:ODIN_TEST_INLINE=true -define:ODIN_TEST_NAMES=sdlhost.test_layout_containers_gpu_parity
+          for backend in dummy offscreen; do
+            SDL_VIDEODRIVER="$backend" python3 examples/layout-containers/tests/e2e_layout_containers.py
+          done
+
+  linux-controls:
+    name: "Linux: controls, menus and dialogs"
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - name: Check out the repository
+        uses: actions/checkout@v4
+
+      - name: Install SDL3, FreeType, fonts, the Odin compiler and dagda-client
+        uses: ./.github/actions/linux-setup
+
+      - name: Verify unfocused text field border styling and suppression offscreen (#239)
+        env:
+          SDL_VIDEODRIVER: offscreen
+          SDL_RENDER_DRIVER: software
+          SDL_AUDIODRIVER: dummy
+        run: ./scripts/odin.sh test dagda/sdlhost -collection:dagda=. -define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true -define:ODIN_TEST_NAMES=sdlhost.test_unfocused_field_border_colors_and_suppression,sdlhost.test_unfocused_field_border_preserves_focused_caret_and_ime
+
+      - name: Run the focus scopes acceptance test on both headless backends
+        env:
+          SDL_AUDIODRIVER: dummy
+        run: |
+          for backend in dummy offscreen; do
+            SDL_VIDEODRIVER="$backend" python3 examples/focus-scopes/tests/e2e_focus_scopes.py
+          done
+
+      - name: Run the region focus (F6) acceptance test on both headless backends (#284)
+        timeout-minutes: 5
+        env:
+          SDL_AUDIODRIVER: dummy
+        run: |
+          for backend in dummy offscreen; do
+            SDL_VIDEODRIVER="$backend" python3 examples/region-focus/tests/e2e_region_focus.py
+          done
+
+      - name: Run the keymap acceptance test on both headless backends (#178)
+        timeout-minutes: 5
+        env:
+          SDL_AUDIODRIVER: dummy
+        run: |
+          for backend in dummy offscreen; do
+            SDL_VIDEODRIVER="$backend" python3 examples/keymap/tests/e2e_keymap.py
+          done
+
+      - name: Run the field-keys acceptance test on both headless backends (#289)
+        timeout-minutes: 5
+        env:
+          SDL_AUDIODRIVER: dummy
+        run: |
+          for backend in dummy offscreen; do
+            SDL_VIDEODRIVER="$backend" python3 examples/field-keys/tests/e2e_field_keys.py
+          done
+
+      - name: Run the display-targets acceptance test on both headless backends (#297)
+        timeout-minutes: 5
+        env:
+          SDL_AUDIODRIVER: dummy
+        run: |
+          for backend in dummy offscreen; do
+            SDL_VIDEODRIVER="$backend" python3 examples/display-targets/tests/e2e_display_targets.py
+          done
+
+      - name: Run the menu mnemonics and KeyTips acceptance test (#245)
+        timeout-minutes: 5
+        env:
+          SDL_AUDIODRIVER: dummy
+        run: |
+          for backend in dummy offscreen; do
+            SDL_VIDEODRIVER="$backend" python3 examples/keytips/tests/e2e_keytips.py
+          done
+
+      - name: Run the KeyTip levels acceptance test (#322)
+        timeout-minutes: 5
+        env:
+          SDL_AUDIODRIVER: dummy
+        run: |
+          for backend in dummy offscreen; do
+            SDL_VIDEODRIVER="$backend" python3 examples/keytip-levels/tests/e2e_keytip_levels.py
+          done
+
+      - name: Run the popovers acceptance test on both headless backends (#346)
+        env:
+          SDL_AUDIODRIVER: dummy
+        run: |
+          for backend in dummy offscreen; do
+            SDL_VIDEODRIVER="$backend" python3 examples/popovers/tests/e2e_popovers.py
+          done
+
+      - name: Run the hover-actions reveal-on-hover acceptance test (#400)
+        env:
+          SDL_AUDIODRIVER: dummy
+          NO_AT_BRIDGE: "1"
+        run: |
+          ./scripts/odin.sh check examples/hover-actions -collection:dagda=. -target:darwin_arm64
+          ./scripts/odin.sh check examples/hover-actions -collection:dagda=. -target:windows_amd64
+          SDL_VIDEODRIVER=dummy python3 examples/hover-actions/tests/e2e_hover_actions.py
+          SDL_VIDEODRIVER=dummy DAGDA_DAMAGE_CHECK=1 python3 examples/hover-actions/tests/e2e_hover_actions.py
+          SDL_VIDEODRIVER=offscreen python3 examples/hover-actions/tests/e2e_hover_actions.py
+
+      - name: Run the desktop palette acceptance test (#308)
+        env:
+          SDL_AUDIODRIVER: dummy
+          NO_AT_BRIDGE: "1"
+        run: |
+          SDL_VIDEODRIVER=dummy python3 examples/desktop-palette/tests/e2e_desktop_palette.py
+          SDL_VIDEODRIVER=offscreen python3 examples/desktop-palette/tests/e2e_desktop_palette.py
 
       - name: Drive the control gallery and capture every entry per theme, scale and width (#151)
         env:
@@ -693,6 +718,284 @@ jobs:
           name: controls-state-specimens
           if-no-files-found: ignore
           path: build/state-specimens
+
+      - name: Run the chrome focus acceptance test
+        env:
+          SDL_AUDIODRIVER: dummy
+        run: |
+          SDL_VIDEODRIVER=dummy python3 examples/chrome-focus/tests/e2e_chrome_focus.py
+          SDL_VIDEODRIVER=offscreen python3 examples/chrome-focus/tests/e2e_chrome_focus.py
+
+      - name: Run the command palette acceptance test (#246)
+        env:
+          SDL_AUDIODRIVER: dummy
+        run: |
+          ./scripts/odin.sh check examples/command-palette -collection:dagda=. -target:darwin_arm64
+          ./scripts/odin.sh check examples/command-palette -collection:dagda=. -target:windows_amd64
+          SDL_VIDEODRIVER=dummy python3 examples/command-palette/tests/e2e_command_palette.py
+          SDL_VIDEODRIVER=offscreen python3 examples/command-palette/tests/e2e_command_palette.py
+          python3 examples/command-palette/tests/atspi_modal_test.py
+
+      - name: Run the toggle buttons acceptance test
+        env:
+          SDL_AUDIODRIVER: dummy
+        run: |
+          SDL_VIDEODRIVER=dummy python3 examples/toggle-buttons/tests/e2e_toggle_buttons.py
+          SDL_VIDEODRIVER=offscreen python3 examples/toggle-buttons/tests/e2e_toggle_buttons.py
+
+      - name: Run the disabled buttons acceptance test (#243)
+        env:
+          SDL_AUDIODRIVER: dummy
+        run: |
+          ./scripts/odin.sh check examples/disabled-buttons -collection:dagda=. -target:darwin_arm64
+          ./scripts/odin.sh check examples/disabled-buttons -collection:dagda=. -target:windows_amd64
+          SDL_VIDEODRIVER=dummy python3 examples/disabled-buttons/tests/e2e_disabled_buttons.py
+          SDL_VIDEODRIVER=offscreen python3 examples/disabled-buttons/tests/e2e_disabled_buttons.py
+
+      - name: Run the menu bar acceptance test
+        env:
+          MENUS: "1"
+          SDL_VIDEODRIVER: dummy
+          SDL_AUDIODRIVER: dummy
+        run: python3 examples/menu-bar/tests/e2e_menu_bar.py
+
+      - name: Run the format shortcuts acceptance test
+        env:
+          SDL_AUDIODRIVER: dummy
+        run: |
+          SDL_VIDEODRIVER=dummy python3 examples/format-shortcuts/tests/e2e_format_shortcuts.py
+          SDL_VIDEODRIVER=offscreen python3 examples/format-shortcuts/tests/e2e_format_shortcuts.py
+
+      - name: Run the toolbar tooltips acceptance test
+        env:
+          SDL_AUDIODRIVER: dummy
+        run: |
+          SDL_VIDEODRIVER=dummy python3 examples/toolbar-tooltips/tests/e2e_toolbar_tooltips.py
+          SDL_VIDEODRIVER=offscreen python3 examples/toolbar-tooltips/tests/e2e_toolbar_tooltips.py
+
+      - name: Run the undo chord acceptance test
+        env:
+          SDL_AUDIODRIVER: dummy
+        run: |
+          SDL_VIDEODRIVER=dummy python3 examples/undo-chord/tests/e2e_undo_chord.py
+          SDL_VIDEODRIVER=offscreen python3 examples/undo-chord/tests/e2e_undo_chord.py
+
+      - name: Check toolbar dropdown interaction and optical text alignment
+        env:
+          SDL_AUDIODRIVER: dummy
+        run: |
+          SDL_VIDEODRIVER=dummy python3 examples/toolbar-dropdowns/tests/e2e_toolbar_dropdowns.py
+          SDL_VIDEODRIVER=offscreen python3 examples/toolbar-dropdowns/tests/e2e_toolbar_dropdowns.py
+
+      - name: Run the toolbar colour picker acceptance test
+        env:
+          SDL_AUDIODRIVER: dummy
+        run: |
+          SDL_VIDEODRIVER=dummy python3 examples/toolbar-colors/tests/e2e_toolbar_colors.py
+          SDL_VIDEODRIVER=offscreen python3 examples/toolbar-colors/tests/e2e_toolbar_colors.py
+
+      - name: Run the slide inspector example end to end (pointer, keyboard and driver)
+        env:
+          SDL_AUDIODRIVER: dummy
+        run: |
+          ./scripts/odin.sh check examples/slide-inspector -collection:dagda=. -target:darwin_arm64
+          ./scripts/odin.sh check examples/slide-inspector -collection:dagda=. -target:windows_amd64
+          SDL_VIDEODRIVER=dummy python3 examples/slide-inspector/tests/e2e_slide_inspector.py
+          SDL_VIDEODRIVER=offscreen python3 examples/slide-inspector/tests/e2e_slide_inspector.py
+
+      - name: Run the themed host chrome acceptance test (#238)
+        env:
+          SDL_AUDIODRIVER: dummy
+        run: |
+          ./scripts/odin.sh check examples/themed-chrome -collection:dagda=. -target:darwin_arm64
+          ./scripts/odin.sh check examples/themed-chrome -collection:dagda=. -target:windows_amd64
+          SDL_VIDEODRIVER=dummy python3 examples/themed-chrome/tests/e2e_themed_chrome.py
+          SDL_VIDEODRIVER=offscreen python3 examples/themed-chrome/tests/e2e_themed_chrome.py
+          # System title bar colours (#449): the wanted colours and theme switch.
+          SDL_VIDEODRIVER=dummy python3 examples/themed-chrome/tests/e2e_title_bar_color.py
+
+      - name: Run the chrome surfaces acceptance test (#313)
+        env:
+          SDL_AUDIODRIVER: dummy
+        run: |
+          ./scripts/odin.sh check examples/chrome-surfaces -collection:dagda=. -target:darwin_arm64
+          ./scripts/odin.sh check examples/chrome-surfaces -collection:dagda=. -target:windows_amd64
+          SDL_VIDEODRIVER=dummy python3 examples/chrome-surfaces/tests/e2e_chrome_surfaces.py
+
+      - name: Run the slide sorter viewport acceptance test
+        env:
+          SDL_AUDIODRIVER: dummy
+        run: |
+          SDL_VIDEODRIVER=dummy python3 examples/slide-sorter/tests/e2e_slide_sorter.py
+          SDL_VIDEODRIVER=offscreen python3 examples/slide-sorter/tests/e2e_slide_sorter.py
+
+      - name: Run the slide sorter click-count and Enter acceptance test
+        env:
+          SDL_AUDIODRIVER: dummy
+        run: |
+          SDL_VIDEODRIVER=dummy python3 examples/slide-sorter-input/tests/e2e_slide_sorter_input.py
+          SDL_VIDEODRIVER=offscreen python3 examples/slide-sorter-input/tests/e2e_slide_sorter_input.py
+
+      - name: Run the slide context menu acceptance test
+        env:
+          MENUS: "1"
+          SDL_VIDEODRIVER: dummy
+          SDL_AUDIODRIVER: dummy
+        run: python3 examples/slide-menu/tests/e2e_slide_menu.py
+
+      - name: Run the checked menu items and submenus acceptance test
+        env:
+          SDL_AUDIODRIVER: dummy
+        run: |
+          SDL_VIDEODRIVER=dummy python3 examples/deck-menus/tests/e2e_deck_menus.py
+          SDL_VIDEODRIVER=offscreen python3 examples/deck-menus/tests/e2e_deck_menus.py
+
+      - name: Run the chrome font acceptance test (#307)
+        env:
+          SDL_AUDIODRIVER: dummy
+        run: |
+          SDL_VIDEODRIVER=dummy python3 examples/chrome-font/tests/e2e_chrome_font.py
+          SDL_VIDEODRIVER=offscreen python3 examples/chrome-font/tests/e2e_chrome_font.py
+
+      - name: Run the keyboard object context menu acceptance test
+        env:
+          SDL_AUDIODRIVER: dummy
+        run: |
+          SDL_VIDEODRIVER=dummy python3 examples/object-menu/tests/e2e_object_menu.py
+          SDL_VIDEODRIVER=offscreen python3 examples/object-menu/tests/e2e_object_menu.py
+
+      - name: Run the modifier-click selection acceptance test
+        env:
+          SDL_AUDIODRIVER: dummy
+        run: |
+          SDL_VIDEODRIVER=dummy python3 examples/modifier-select/tests/e2e_modifier_select.py
+          SDL_VIDEODRIVER=offscreen python3 examples/modifier-select/tests/e2e_modifier_select.py
+
+      - name: Run the current-display fullscreen acceptance test
+        env:
+          SDL_VIDEODRIVER: dummy
+          SDL_AUDIODRIVER: dummy
+        run: |
+          python3 examples/fullscreen-present/tests/e2e_fullscreen_present.py
+          SDL_VIDEODRIVER=offscreen python3 examples/fullscreen-present/tests/e2e_fullscreen_present.py
+
+  linux-tools:
+    name: "Linux: driver, CLI, scripts and tooling"
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - name: Check out the repository
+        uses: actions/checkout@v4
+
+      - name: Install SDL3, FreeType, fonts, the Odin compiler and dagda-client
+        uses: ./.github/actions/linux-setup
+
+      - name: Link a js_wasm32 consumer of Dagda core
+        run: |
+          ./scripts/odin.sh build tests/js-wasm32-consumer -collection:dagda=. -target:js_wasm32 -out:"$RUNNER_TEMP/dagda-consumer.wasm"
+          test -s "$RUNNER_TEMP/dagda-consumer.wasm"
+
+      - name: Run the first-app guide smoke test
+        run: python3 tests/docs/first_app_smoke.py
+
+      - name: Run the AGENTS.md and app-authoring skill smoke test
+        run: python3 tests/docs/agent_guide_smoke.py
+
+      - name: Run the Odin test suites
+        env:
+          SDL_VIDEODRIVER: dummy
+          SDL_AUDIODRIVER: dummy
+          DAGDA_REQUIRE_SHAPING_FONTS: "1"
+          # Installed font families by name (#219): Liberation Serif and Sans.
+          DAGDA_REQUIRE_FAMILY_FONTS: "1"
+        run: |
+          ./scripts/odin.sh test dagda -collection:dagda=.
+          # Test files stay out of app builds (#260): every dagda/ test file
+          # starts with #+test, and the compiler leaves such files out.
+          python3 tests/test-guards/check_test_guards.py
+          ./scripts/odin.sh test tests/bidi-conformance -collection:dagda=.
+          ./scripts/odin.sh test dagda/driver -collection:dagda=. -define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true
+          # App updates (#353): manifest, signature, versions, the worker and the AppImage install.
+          ./scripts/odin.sh test dagda/update -collection:dagda=. -define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true
+          # Windows installer engine (#426): payload, archive, planning, CLI aliases, and Windows type-check.
+          ./scripts/odin.sh test dagda/installer -collection:dagda=. -define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true
+          ./scripts/odin.sh check dagda/installer -no-entry-point -collection:dagda=. -target:windows_amd64
+          ./scripts/odin.sh check tools/dagda-setup -collection:dagda=. -target:windows_amd64
+          ./scripts/odin.sh test dagda/sdlhost -collection:dagda=. -define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true
+          # The whole host suite again in a development build with the
+          # in-window inspector and source locations compiled in (#184).
+          ./scripts/odin.sh test dagda/sdlhost -collection:dagda=. -define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true -define:DAGDA_INSPECTOR=true -define:DAGDA_SOURCE_LOCATIONS=true
+          ./scripts/odin.sh test dagda/controls -collection:dagda=. -define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true
+          python3 scripts/gen-html5-entities.py --check
+          ./scripts/odin.sh test dagda/markdown -collection:dagda=. -define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true
+          ./scripts/odin.sh test dagda/markdown -collection:dagda=. -o:speed -define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true
+          ./scripts/odin.sh check dagda/markdown -no-entry-point -collection:dagda=. -target:js_wasm32
+          ./scripts/odin.sh test dagda/markdown/view -collection:dagda=. -define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true
+          ./scripts/odin.sh test dagda/highlight -collection:dagda=. -define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true
+          ./scripts/odin.sh test dagda/codeview -collection:dagda=. -define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true
+          ./scripts/odin.sh test benchmarks/outline -collection:dagda=. -define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true
+          ./scripts/odin.sh test examples/title-model -collection:dagda=.
+          ./scripts/odin.sh test examples/title-driver -collection:dagda=.
+          ./scripts/odin.sh test examples/title-window -collection:dagda=.
+          ./scripts/odin.sh test examples/shared-text -collection:dagda=.
+          ./scripts/odin.sh test examples/multiline-text -collection:dagda=.
+          ./scripts/odin.sh test examples/bullet-text -collection:dagda=.
+          ./scripts/odin.sh test examples/paragraph-interleaving -collection:dagda=.
+          ./scripts/odin.sh test examples/action-origin -collection:dagda=.
+
+      - name: Update end-to-end (#353)
+        env:
+          SDL_VIDEODRIVER: dummy
+          SDL_AUDIODRIVER: dummy
+        run: |
+          python3 tests/packaging/test_update_manifest.py
+          python3 examples/updates/tests/updates_e2e_test.py
+
+      - name: Installer UI unit, snap, and driver tests (#427)
+        timeout-minutes: 5
+        env:
+          SDL_VIDEODRIVER: dummy
+          SDL_AUDIODRIVER: dummy
+          DAGDA_DAMAGE_CHECK: "1"
+        run: |
+          ./scripts/odin.sh test tools/installer-ui -collection:dagda=. -define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true
+          ./scripts/odin.sh check tools/installer-ui -collection:dagda=. -target:windows_amd64
+          ./scripts/odin.sh check tools/installer-ui -collection:dagda=. -target:darwin_arm64
+          python3 tools/installer-ui/tests/e2e_installer_ui.py
+
+      - name: Verify read-only driver inspection does not rebuild or redraw offscreen (#212)
+        env:
+          SDL_VIDEODRIVER: offscreen
+          SDL_RENDER_DRIVER: software
+          SDL_AUDIODRIVER: dummy
+        run: ./scripts/odin.sh test dagda/sdlhost -collection:dagda=. -define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true -define:ODIN_TEST_NAMES=sdlhost.test_readonly_driver_inspect_does_not_rebuild_or_redraw
+
+      - name: Run the counter diagnostics logs/perf/prefer acceptance test (#169)
+        timeout-minutes: 5
+        env:
+          SDL_AUDIODRIVER: dummy
+        run: |
+          for backend in dummy offscreen; do
+            SDL_VIDEODRIVER="$backend" python3 examples/counter/tests/e2e_diagnostics.py
+          done
+
+      - name: Run the host CLI flag filtering acceptance test (#242)
+        timeout-minutes: 5
+        env:
+          SDL_AUDIODRIVER: dummy
+        run: |
+          for backend in dummy offscreen; do
+            SDL_VIDEODRIVER="$backend" python3 examples/app-args/tests/e2e_app_args.py
+          done
+
+      - name: Run the URL scheme and single-instance acceptance test (#350)
+        timeout-minutes: 5
+        env:
+          SDL_AUDIODRIVER: dummy
+        run: |
+          for backend in dummy offscreen; do
+            SDL_VIDEODRIVER="$backend" python3 examples/url-scheme/tests/e2e_url_scheme.py
+          done
 
       - name: Run the dagda CLI separate-process test and type-check it for macOS and Windows
         env:
@@ -851,13 +1154,6 @@ jobs:
           SDL_VIDEODRIVER=dummy python3 examples/box-edit/tests/e2e_box_edit.py
           SDL_VIDEODRIVER=offscreen python3 examples/box-edit/tests/e2e_box_edit.py
 
-      - name: Check automatic text cursors
-        env:
-          SDL_AUDIODRIVER: dummy
-        run: |
-          SDL_VIDEODRIVER=dummy python3 dagda/sdlhost/tests/editable_cursor_test.py
-          SDL_VIDEODRIVER=offscreen python3 dagda/sdlhost/tests/editable_cursor_test.py
-
       - name: Run the native counter acceptance test
         env:
           SDL_VIDEODRIVER: dummy
@@ -897,156 +1193,6 @@ jobs:
           SDL_AUDIODRIVER: dummy
         run: python3 examples/canvas-slide/tests/acceptance_test.py build/canvas-capture
 
-      - name: Run the shared-text multi-element test
-        env:
-          SDL_VIDEODRIVER: dummy
-          SDL_AUDIODRIVER: dummy
-        run: python3 examples/shared-text/tests/e2e_shared_text.py build/shared-text-capture
-
-      - name: Run the multiline text acceptance test
-        env:
-          MULTILINE: "1"
-          SDL_VIDEODRIVER: dummy
-          SDL_AUDIODRIVER: dummy
-        run: python3 examples/multiline-text/tests/e2e_multiline_text.py
-
-      - name: Run the bullet text acceptance test
-        env:
-          SDL_AUDIODRIVER: dummy
-        run: |
-          SDL_VIDEODRIVER=dummy python3 examples/bullet-text/tests/e2e_bullet_text.py
-          SDL_VIDEODRIVER=offscreen python3 examples/bullet-text/tests/e2e_bullet_text.py
-
-      - name: Run the chrome focus acceptance test
-        env:
-          SDL_AUDIODRIVER: dummy
-        run: |
-          SDL_VIDEODRIVER=dummy python3 examples/chrome-focus/tests/e2e_chrome_focus.py
-          SDL_VIDEODRIVER=offscreen python3 examples/chrome-focus/tests/e2e_chrome_focus.py
-
-      - name: Run the command palette acceptance test (#246)
-        env:
-          SDL_AUDIODRIVER: dummy
-        run: |
-          ./scripts/odin.sh check examples/command-palette -collection:dagda=. -target:darwin_arm64
-          ./scripts/odin.sh check examples/command-palette -collection:dagda=. -target:windows_amd64
-          SDL_VIDEODRIVER=dummy python3 examples/command-palette/tests/e2e_command_palette.py
-          SDL_VIDEODRIVER=offscreen python3 examples/command-palette/tests/e2e_command_palette.py
-          python3 examples/command-palette/tests/atspi_modal_test.py
-
-      - name: Run the toggle buttons acceptance test
-        env:
-          SDL_AUDIODRIVER: dummy
-        run: |
-          SDL_VIDEODRIVER=dummy python3 examples/toggle-buttons/tests/e2e_toggle_buttons.py
-          SDL_VIDEODRIVER=offscreen python3 examples/toggle-buttons/tests/e2e_toggle_buttons.py
-
-      - name: Run the disabled buttons acceptance test (#243)
-        env:
-          SDL_AUDIODRIVER: dummy
-        run: |
-          ./scripts/odin.sh check examples/disabled-buttons -collection:dagda=. -target:darwin_arm64
-          ./scripts/odin.sh check examples/disabled-buttons -collection:dagda=. -target:windows_amd64
-          SDL_VIDEODRIVER=dummy python3 examples/disabled-buttons/tests/e2e_disabled_buttons.py
-          SDL_VIDEODRIVER=offscreen python3 examples/disabled-buttons/tests/e2e_disabled_buttons.py
-
-      - name: Run the styled text acceptance test
-        env:
-          SDL_AUDIODRIVER: dummy
-        run: |
-          SDL_VIDEODRIVER=dummy python3 examples/styled-text/tests/e2e_styled_text.py
-          SDL_VIDEODRIVER=offscreen python3 examples/styled-text/tests/e2e_styled_text.py
-          SDL_VIDEODRIVER=dummy DAGDA_DAMAGE_CHECK=1 python3 examples/styled-text/tests/e2e_variable_styles.py
-          SDL_VIDEODRIVER=dummy python3 examples/paragraph-indents/tests/e2e_paragraph_indents.py
-          SDL_VIDEODRIVER=offscreen python3 examples/paragraph-indents/tests/e2e_paragraph_indents.py
-
-      - name: Run the letter spacing and strikethrough acceptance test (#323)
-        env:
-          SDL_AUDIODRIVER: dummy
-        run: |
-          ./scripts/odin.sh check examples/text-spacing -collection:dagda=. -target:darwin_arm64
-          ./scripts/odin.sh check examples/text-spacing -collection:dagda=. -target:windows_amd64
-          SDL_VIDEODRIVER=dummy python3 examples/text-spacing/tests/e2e_text_spacing.py
-          SDL_VIDEODRIVER=offscreen python3 examples/text-spacing/tests/e2e_text_spacing.py
-
-      - name: Run the justify and paragraph spacing acceptance test (#323)
-        env:
-          SDL_AUDIODRIVER: dummy
-        run: |
-          ./scripts/odin.sh check examples/paragraph-spacing -collection:dagda=. -target:darwin_arm64
-          ./scripts/odin.sh check examples/paragraph-spacing -collection:dagda=. -target:windows_amd64
-          SDL_VIDEODRIVER=dummy python3 examples/paragraph-spacing/tests/e2e_paragraph_spacing.py
-          SDL_VIDEODRIVER=offscreen python3 examples/paragraph-spacing/tests/e2e_paragraph_spacing.py
-
-      - name: Run the vertical text anchoring acceptance test (#323)
-        env:
-          SDL_AUDIODRIVER: dummy
-        run: |
-          ./scripts/odin.sh check examples/text-anchoring -collection:dagda=. -target:darwin_arm64
-          ./scripts/odin.sh check examples/text-anchoring -collection:dagda=. -target:windows_amd64
-          SDL_VIDEODRIVER=dummy python3 examples/text-anchoring/tests/e2e_text_anchoring.py
-          SDL_VIDEODRIVER=offscreen python3 examples/text-anchoring/tests/e2e_text_anchoring.py
-
-      - name: Run the find highlights acceptance test (#291)
-        env:
-          SDL_AUDIODRIVER: dummy
-        run: |
-          ./scripts/odin.sh check examples/find-highlights -collection:dagda=. -target:darwin_arm64
-          ./scripts/odin.sh check examples/find-highlights -collection:dagda=. -target:windows_amd64
-          SDL_VIDEODRIVER=dummy python3 examples/find-highlights/tests/e2e_find_highlights.py
-          SDL_VIDEODRIVER=offscreen python3 examples/find-highlights/tests/e2e_find_highlights.py
-
-      - name: Run the selectable read-only labels acceptance test (#341)
-        env:
-          SDL_AUDIODRIVER: dummy
-        run: |
-          ./scripts/odin.sh check examples/label-selection -collection:dagda=. -target:darwin_arm64
-          ./scripts/odin.sh check examples/label-selection -collection:dagda=. -target:windows_amd64
-          SDL_VIDEODRIVER=dummy python3 examples/label-selection/tests/e2e_label_selection.py
-          SDL_VIDEODRIVER=offscreen python3 examples/label-selection/tests/e2e_label_selection.py
-
-      - name: Run the inline links, mentions, strikethrough and image runs acceptance test (#342)
-        env:
-          SDL_AUDIODRIVER: dummy
-        run: |
-          ./scripts/odin.sh check examples/inline-links -collection:dagda=. -target:darwin_arm64
-          ./scripts/odin.sh check examples/inline-links -collection:dagda=. -target:windows_amd64
-          SDL_VIDEODRIVER=dummy python3 examples/inline-links/tests/e2e_inline_links.py
-          SDL_VIDEODRIVER=offscreen python3 examples/inline-links/tests/e2e_inline_links.py
-
-      - name: Run the mention chips acceptance test (#460)
-        env:
-          SDL_AUDIODRIVER: dummy
-        run: |
-          ./scripts/odin.sh check examples/mention-chips -collection:dagda=. -target:darwin_arm64
-          ./scripts/odin.sh check examples/mention-chips -collection:dagda=. -target:windows_amd64
-          SDL_VIDEODRIVER=dummy DAGDA_DAMAGE_CHECK=1 python3 examples/mention-chips/tests/e2e_mention_chips.py
-          SDL_VIDEODRIVER=offscreen DAGDA_DAMAGE_CHECK=1 python3 examples/mention-chips/tests/e2e_mention_chips.py
-
-      - name: Run the native Markdown view acceptance test (#408)
-        env:
-          SDL_AUDIODRIVER: dummy
-        run: |
-          ./scripts/odin.sh check examples/markdown-view -collection:dagda=. -target:darwin_arm64
-          ./scripts/odin.sh check examples/markdown-view -collection:dagda=. -target:windows_amd64
-          SDL_VIDEODRIVER=dummy DAGDA_DAMAGE_CHECK=1 python3 examples/markdown-view/tests/e2e_markdown_view.py
-          SDL_VIDEODRIVER=offscreen DAGDA_DAMAGE_CHECK=1 python3 examples/markdown-view/tests/e2e_markdown_view.py
-          python3 examples/markdown-view/tests/atspi_inline_images_test.py
-
-      - name: Check memory stays flat while scrolling, composing and switching windows
-        env:
-          SDL_VIDEODRIVER: dummy
-          SDL_AUDIODRIVER: dummy
-        run: python3 tests/memory/temp_memory_stability.py
-
-      - name: Run the font families acceptance test
-        env:
-          SDL_AUDIODRIVER: dummy
-        run: |
-          ./scripts/odin.sh build examples/font-families -collection:dagda=. -out:build/font-families
-          SDL_VIDEODRIVER=dummy python3 examples/font-families/tests/e2e_font_families.py --no-build
-          SDL_VIDEODRIVER=offscreen python3 examples/font-families/tests/e2e_font_families.py --no-build
-
       - name: Run the composition conflict test
         env:
           SDL_VIDEODRIVER: dummy
@@ -1084,189 +1230,124 @@ jobs:
           SDL_VIDEODRIVER=dummy python3 examples/canvas-keys-focus/tests/e2e_canvas_keys_focus.py
           SDL_VIDEODRIVER=offscreen python3 examples/canvas-keys-focus/tests/e2e_canvas_keys_focus.py
 
-      - name: Run the canvas zoom acceptance test
-        env:
-          SDL_AUDIODRIVER: dummy
-        run: |
-          SDL_VIDEODRIVER=dummy python3 examples/canvas-zoom/tests/e2e_canvas_zoom.py
-          SDL_VIDEODRIVER=offscreen python3 examples/canvas-zoom/tests/e2e_canvas_zoom.py
-
-      - name: Run the element rotation acceptance test
-        env:
-          SDL_AUDIODRIVER: dummy
-        run: |
-          SDL_VIDEODRIVER=dummy python3 examples/element-rotation/tests/e2e_element_rotation.py
-          SDL_VIDEODRIVER=offscreen python3 examples/element-rotation/tests/e2e_element_rotation.py
-
       - name: Run the action origin test
         env:
           SDL_VIDEODRIVER: dummy
           SDL_AUDIODRIVER: dummy
         run: python3 examples/action-origin/tests/e2e_action_origin.py
 
-      - name: Run the menu bar acceptance test
-        env:
-          MENUS: "1"
-          SDL_VIDEODRIVER: dummy
-          SDL_AUDIODRIVER: dummy
-        run: python3 examples/menu-bar/tests/e2e_menu_bar.py
+  linux-platform:
+    name: "Linux: platform, accessibility and large data"
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - name: Check out the repository
+        uses: actions/checkout@v4
 
-      - name: Run the format shortcuts acceptance test
-        env:
-          SDL_AUDIODRIVER: dummy
-        run: |
-          SDL_VIDEODRIVER=dummy python3 examples/format-shortcuts/tests/e2e_format_shortcuts.py
-          SDL_VIDEODRIVER=offscreen python3 examples/format-shortcuts/tests/e2e_format_shortcuts.py
+      - name: Install SDL3, FreeType, fonts, the Odin compiler and dagda-client
+        uses: ./.github/actions/linux-setup
 
-      - name: Run the toolbar tooltips acceptance test
-        env:
-          SDL_AUDIODRIVER: dummy
-        run: |
-          SDL_VIDEODRIVER=dummy python3 examples/toolbar-tooltips/tests/e2e_toolbar_tooltips.py
-          SDL_VIDEODRIVER=offscreen python3 examples/toolbar-tooltips/tests/e2e_toolbar_tooltips.py
+      - name: Run the Linux AT-SPI2 accessibility acceptance test
+        run: python3 examples/accessibility/tests/acceptance_test.py
 
-      - name: Run the undo chord acceptance test
-        env:
-          SDL_AUDIODRIVER: dummy
-        run: |
-          SDL_VIDEODRIVER=dummy python3 examples/undo-chord/tests/e2e_undo_chord.py
-          SDL_VIDEODRIVER=offscreen python3 examples/undo-chord/tests/e2e_undo_chord.py
-
-      - name: Check toolbar dropdown interaction and optical text alignment
-        env:
-          SDL_AUDIODRIVER: dummy
-        run: |
-          SDL_VIDEODRIVER=dummy python3 examples/toolbar-dropdowns/tests/e2e_toolbar_dropdowns.py
-          SDL_VIDEODRIVER=offscreen python3 examples/toolbar-dropdowns/tests/e2e_toolbar_dropdowns.py
-
-      - name: Run the toolbar colour picker acceptance test
-        env:
-          SDL_AUDIODRIVER: dummy
-        run: |
-          SDL_VIDEODRIVER=dummy python3 examples/toolbar-colors/tests/e2e_toolbar_colors.py
-          SDL_VIDEODRIVER=offscreen python3 examples/toolbar-colors/tests/e2e_toolbar_colors.py
-
-      - name: Run the slide inspector example end to end (pointer, keyboard and driver)
-        env:
-          SDL_AUDIODRIVER: dummy
-        run: |
-          ./scripts/odin.sh check examples/slide-inspector -collection:dagda=. -target:darwin_arm64
-          ./scripts/odin.sh check examples/slide-inspector -collection:dagda=. -target:windows_amd64
-          SDL_VIDEODRIVER=dummy python3 examples/slide-inspector/tests/e2e_slide_inspector.py
-          SDL_VIDEODRIVER=offscreen python3 examples/slide-inspector/tests/e2e_slide_inspector.py
-
-      - name: Run the themed host chrome acceptance test (#238)
-        env:
-          SDL_AUDIODRIVER: dummy
-        run: |
-          ./scripts/odin.sh check examples/themed-chrome -collection:dagda=. -target:darwin_arm64
-          ./scripts/odin.sh check examples/themed-chrome -collection:dagda=. -target:windows_amd64
-          SDL_VIDEODRIVER=dummy python3 examples/themed-chrome/tests/e2e_themed_chrome.py
-          SDL_VIDEODRIVER=offscreen python3 examples/themed-chrome/tests/e2e_themed_chrome.py
-          # System title bar colours (#449): the wanted colours and theme switch.
-          SDL_VIDEODRIVER=dummy python3 examples/themed-chrome/tests/e2e_title_bar_color.py
-
-      - name: Run the chrome surfaces acceptance test (#313)
-        env:
-          SDL_AUDIODRIVER: dummy
-        run: |
-          ./scripts/odin.sh check examples/chrome-surfaces -collection:dagda=. -target:darwin_arm64
-          ./scripts/odin.sh check examples/chrome-surfaces -collection:dagda=. -target:windows_amd64
-          SDL_VIDEODRIVER=dummy python3 examples/chrome-surfaces/tests/e2e_chrome_surfaces.py
-
-      - name: Run the slide sorter viewport acceptance test
-        env:
-          SDL_AUDIODRIVER: dummy
-        run: |
-          SDL_VIDEODRIVER=dummy python3 examples/slide-sorter/tests/e2e_slide_sorter.py
-          SDL_VIDEODRIVER=offscreen python3 examples/slide-sorter/tests/e2e_slide_sorter.py
-
-      - name: Run the slide sorter click-count and Enter acceptance test
-        env:
-          SDL_AUDIODRIVER: dummy
-        run: |
-          SDL_VIDEODRIVER=dummy python3 examples/slide-sorter-input/tests/e2e_slide_sorter_input.py
-          SDL_VIDEODRIVER=offscreen python3 examples/slide-sorter-input/tests/e2e_slide_sorter_input.py
-
-      - name: Run the slide context menu acceptance test
-        env:
-          MENUS: "1"
-          SDL_VIDEODRIVER: dummy
-          SDL_AUDIODRIVER: dummy
-        run: python3 examples/slide-menu/tests/e2e_slide_menu.py
-
-      - name: Run the checked menu items and submenus acceptance test
-        env:
-          SDL_AUDIODRIVER: dummy
-        run: |
-          SDL_VIDEODRIVER=dummy python3 examples/deck-menus/tests/e2e_deck_menus.py
-          SDL_VIDEODRIVER=offscreen python3 examples/deck-menus/tests/e2e_deck_menus.py
-
-      - name: Run the chrome font acceptance test (#307)
-        env:
-          SDL_AUDIODRIVER: dummy
-        run: |
-          SDL_VIDEODRIVER=dummy python3 examples/chrome-font/tests/e2e_chrome_font.py
-          SDL_VIDEODRIVER=offscreen python3 examples/chrome-font/tests/e2e_chrome_font.py
-
-      - name: Run the keyboard object context menu acceptance test
-        env:
-          SDL_AUDIODRIVER: dummy
-        run: |
-          SDL_VIDEODRIVER=dummy python3 examples/object-menu/tests/e2e_object_menu.py
-          SDL_VIDEODRIVER=offscreen python3 examples/object-menu/tests/e2e_object_menu.py
-
-      - name: Run the modifier-click selection acceptance test
-        env:
-          SDL_AUDIODRIVER: dummy
-        run: |
-          SDL_VIDEODRIVER=dummy python3 examples/modifier-select/tests/e2e_modifier_select.py
-          SDL_VIDEODRIVER=offscreen python3 examples/modifier-select/tests/e2e_modifier_select.py
-
-      - name: Run the current-display fullscreen acceptance test
+      - name: Run the POSIX signal lifecycle regression
         env:
           SDL_VIDEODRIVER: dummy
           SDL_AUDIODRIVER: dummy
-        run: |
-          python3 examples/fullscreen-present/tests/e2e_fullscreen_present.py
-          SDL_VIDEODRIVER=offscreen python3 examples/fullscreen-present/tests/e2e_fullscreen_present.py
+        run: python3 dagda/sdlhost/tests/signal_lifecycle_test.py
 
-      - name: Check shape and image pixels and gestures
+      - name: Run the idle signal wake regression (#487)
         env:
           SDL_AUDIODRIVER: dummy
-        run: |
-          SDL_VIDEODRIVER=dummy python3 examples/shapes/tests/e2e_shapes.py
-          SDL_VIDEODRIVER=offscreen python3 examples/shapes/tests/e2e_shapes.py
-          python3 examples/smooth-curves/tests/e2e_smooth_curves.py
-          SDL_VIDEODRIVER=dummy python3 examples/tool-cursors/tests/e2e_tool_cursors.py
-          SDL_VIDEODRIVER=offscreen python3 examples/tool-cursors/tests/e2e_tool_cursors.py
-          SDL_VIDEODRIVER=dummy python3 examples/dashed-strokes/tests/e2e_dashed_strokes.py
-          SDL_VIDEODRIVER=offscreen python3 examples/dashed-strokes/tests/e2e_dashed_strokes.py
-          python3 examples/gradients/tests/e2e_gradients.py
-          python3 examples/shadows/tests/e2e_shadows.py
-          python3 examples/image-fills/tests/e2e_image_fills.py
-          python3 examples/surfaces/tests/e2e_surfaces.py
-          python3 examples/smooth-images/tests/e2e_smooth_images.py
-          python3 examples/image-formats/tests/e2e_image_formats.py
-          python3 examples/text-on-path/tests/e2e_text_on_path.py
-          SDL_VIDEODRIVER=dummy python3 examples/canvas-wheel/tests/e2e_canvas_wheel.py
-          SDL_VIDEODRIVER=offscreen python3 examples/canvas-wheel/tests/e2e_canvas_wheel.py
+        run: python3 dagda/sdlhost/tests/idle_signal_wake_test.py
 
-      - name: Run the label style pixel acceptance test
+      - name: Run the idle driver wake regression (#487)
         env:
-          SDL_VIDEODRIVER: dummy
           SDL_AUDIODRIVER: dummy
-        run: |
-          python3 examples/label-style/tests/e2e_label_style.py
-          SDL_VIDEODRIVER=offscreen python3 examples/label-style/tests/e2e_label_style.py
+        run: python3 dagda/sdlhost/tests/driver_wake_test.py
 
-      - name: Run the label inset acceptance test (#241)
+      - name: Run the idle accessibility bus wake regression (#487)
+        env:
+          SDL_AUDIODRIVER: dummy
+        run: python3 dagda/sdlhost/tests/a11y_idle_wake_test.py
+
+      - name: Run the virtual-list 10,000-row scroll acceptance test (#154)
+        env:
+          SDL_AUDIODRIVER: dummy
+          NO_AT_BRIDGE: "1"
+        run: |
+          SDL_VIDEODRIVER=dummy python3 examples/virtual-list/tests/e2e_virtual_list.py
+          SDL_VIDEODRIVER=offscreen python3 examples/virtual-list/tests/e2e_virtual_list.py
+
+      - name: Build and drive the 100,000-row data table from its guide (#410)
         env:
           SDL_VIDEODRIVER: dummy
           SDL_AUDIODRIVER: dummy
+          NO_AT_BRIDGE: "1"
         run: |
-          python3 examples/label-inset/tests/e2e_label_inset.py
-          SDL_VIDEODRIVER=offscreen LABEL_INSET_SKIP_VERIFY=1 python3 examples/label-inset/tests/e2e_label_inset.py
+          python3 - <<'PYTHON'
+          import pathlib, re, subprocess
+          guide = pathlib.Path("docs/data-table.md").read_text()
+          commands, = re.findall(r"^```sh\n(.*?)^```$", guide, re.M | re.S)
+          subprocess.run(["bash", "-eu", "-c", commands], check=True)
+          PYTHON
+          DAGDA_DAMAGE_CHECK=1 python3 examples/data-table/tests/e2e_data_table.py
+          SDL_VIDEODRIVER=offscreen DAGDA_DAMAGE_CHECK=1 python3 examples/data-table/tests/e2e_data_table.py
+
+      - name: Run the variable-height virtual list 100,000-row acceptance test (#340)
+        env:
+          SDL_AUDIODRIVER: dummy
+          NO_AT_BRIDGE: "1"
+        run: |
+          ./scripts/odin.sh check examples/variable-virtual-list -collection:dagda=. -target:darwin_arm64
+          ./scripts/odin.sh check examples/variable-virtual-list -collection:dagda=. -target:windows_amd64
+          SDL_VIDEODRIVER=dummy python3 examples/variable-virtual-list/tests/e2e_variable_virtual_list.py
+          SDL_VIDEODRIVER=offscreen python3 examples/variable-virtual-list/tests/e2e_variable_virtual_list.py
+
+      - name: Run the code view acceptance test and 100k-line benchmark smoke (#409)
+        env:
+          SDL_AUDIODRIVER: dummy
+          NO_AT_BRIDGE: "1"
+        run: |
+          ./scripts/odin.sh check dagda/highlight -collection:dagda=. -no-entry-point -target:js_wasm32
+          ./scripts/odin.sh check examples/code-view -collection:dagda=. -target:darwin_arm64
+          ./scripts/odin.sh check examples/code-view -collection:dagda=. -target:windows_amd64
+          SDL_VIDEODRIVER=dummy python3 examples/code-view/tests/e2e_code_view.py
+          SDL_VIDEODRIVER=dummy DAGDA_DAMAGE_CHECK=1 python3 examples/code-view/tests/e2e_code_view.py
+          SDL_VIDEODRIVER=offscreen python3 examples/code-view/tests/e2e_code_view.py
+          python3 benchmarks/code-view/measure.py --rows 100000 --samples 15 --max-p95-ms 16.67
+
+      - name: Run the filter-search 100,000-row background task acceptance test (#160)
+        timeout-minutes: 5
+        env:
+          SDL_AUDIODRIVER: dummy
+          NO_AT_BRIDGE: "1"
+        run: |
+          ./scripts/odin.sh check examples/filter-search -collection:dagda=. -target:darwin_arm64
+          ./scripts/odin.sh check examples/filter-search -collection:dagda=. -target:windows_amd64
+          SDL_VIDEODRIVER=dummy python3 examples/filter-search/tests/e2e_filter_search.py
+          SDL_VIDEODRIVER=dummy DAGDA_DAMAGE_CHECK=1 python3 examples/filter-search/tests/e2e_filter_search.py
+          SDL_VIDEODRIVER=offscreen python3 examples/filter-search/tests/e2e_filter_search.py
+
+      - name: Run appearance and beside-live-window export acceptance tests (#170, #288)
+        env:
+          SDL_AUDIODRIVER: dummy
+          NO_AT_BRIDGE: "1"
+        run: |
+          SDL_VIDEODRIVER=dummy python3 examples/appearance/tests/e2e_appearance.py
+          SDL_VIDEODRIVER=offscreen python3 examples/appearance/tests/e2e_appearance.py
+
+      - name: Run the MIME clipboard and control-stdin file-drop acceptance test (#214)
+        env:
+          SDL_AUDIODRIVER: dummy
+          NO_AT_BRIDGE: "1"
+        run: python3 examples/clipboard-drop/tests/e2e_clipboard_drop.py
+
+      - name: Check memory stays flat while scrolling, composing and switching windows
+        env:
+          SDL_VIDEODRIVER: dummy
+          SDL_AUDIODRIVER: dummy
+        run: python3 tests/memory/temp_memory_stability.py
 
       - name: Run the text measurement acceptance test and 1000-row benchmark (#339)
         env:
@@ -1295,49 +1376,6 @@ jobs:
           ./scripts/odin.sh check examples/localised-app -collection:dagda=. -target:darwin_arm64
           ./scripts/odin.sh test dagda/i18n -collection:dagda=. -define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true
           python3 examples/localised-app/tests/e2e_localisation.py
-
-      - name: Run the layout containers acceptance test, GPU parity, and cross-target check (#338)
-        env:
-          SDL_AUDIODRIVER: dummy
-        run: |
-          ./scripts/odin.sh check examples/layout-containers -collection:dagda=. -target:darwin_arm64
-          ./scripts/odin.sh check examples/layout-containers -collection:dagda=. -target:windows_amd64
-          SDL_VIDEODRIVER=offscreen DAGDA_GPU_RENDERER=opengl ./scripts/odin.sh test dagda/sdlhost -collection:dagda=. -define:ODIN_TEST_INLINE=true -define:ODIN_TEST_NAMES=sdlhost.test_layout_containers_gpu_parity
-          for backend in dummy offscreen; do
-            SDL_VIDEODRIVER="$backend" python3 examples/layout-containers/tests/e2e_layout_containers.py
-          done
-
-      - name: Run the editing focus restore acceptance test
-        env:
-          SDL_VIDEODRIVER: dummy
-          SDL_AUDIODRIVER: dummy
-        run: |
-          python3 examples/focus-restore/tests/e2e_focus_restore.py
-          SDL_VIDEODRIVER=offscreen python3 examples/focus-restore/tests/e2e_focus_restore.py
-
-      - name: Run the text selection observer acceptance test
-        env:
-          SDL_VIDEODRIVER: dummy
-          SDL_AUDIODRIVER: dummy
-        run: |
-          python3 examples/selection-observer/tests/e2e_selection_observer.py
-          SDL_VIDEODRIVER=offscreen python3 examples/selection-observer/tests/e2e_selection_observer.py
-
-      - name: Run the styled edit boundaries acceptance test
-        env:
-          SDL_AUDIODRIVER: dummy
-        run: |
-          ./scripts/odin.sh test examples/styled-edit -collection:dagda=. -define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true
-          SDL_VIDEODRIVER=dummy python3 examples/styled-edit/tests/e2e_styled_edit.py
-          SDL_VIDEODRIVER=offscreen python3 examples/styled-edit/tests/e2e_styled_edit.py
-
-      - name: Run the writer toolbar acceptance test
-        env:
-          SDL_AUDIODRIVER: dummy
-        run: |
-          ./scripts/odin.sh test examples/writer-toolbar -collection:dagda=. -define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true
-          SDL_VIDEODRIVER=dummy python3 examples/writer-toolbar/tests/e2e_writer_toolbar.py
-          SDL_VIDEODRIVER=offscreen python3 examples/writer-toolbar/tests/e2e_writer_toolbar.py
 
       - name: Run the multiwindow acceptance test (#180)
         env:
@@ -1387,6 +1425,24 @@ jobs:
           ./scripts/odin.sh check examples/tray-start-hidden -collection:dagda=. -target:windows_amd64
           SDL_VIDEODRIVER=dummy python3 examples/tray-start-hidden/tests/e2e_tray_start_hidden.py
           SDL_VIDEODRIVER=offscreen python3 examples/tray-start-hidden/tests/e2e_tray_start_hidden.py
+
+  # One check under the old name: it passes only when every Linux job above
+  # passed, so anything that waits for "Linux x86_64 checks" keeps working.
+  linux-checks:
+    name: Linux x86_64 checks
+    needs: [linux-text, linux-pixels, linux-controls, linux-tools, linux-platform]
+    if: always()
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Require every Linux job to pass
+        env:
+          RESULTS: ${{ join(needs.*.result, ' ') }}
+        run: |
+          echo "Linux jobs: $RESULTS"
+          for r in $RESULTS; do
+            if [ "$r" != success ]; then exit 1; fi
+          done
 
   macos-arm64-checks:
     name: macOS ARM64 counter

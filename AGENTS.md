@@ -125,7 +125,9 @@ own project.
   `tests/test-guards/check_test_guards.py` checks it in CI.
 - **Features come with an example and a test.** Follow the existing
   `examples/<feature>/` plus `tests/` pattern and add the test to
-  `.github/workflows/linux-checks.yml`.
+  `.github/workflows/linux-checks.yml`, in the Linux job for its topic
+  (`linux-text`, `linux-pixels`, `linux-controls`, `linux-tools` or
+  `linux-platform`).
 
 ## Repository map
 
