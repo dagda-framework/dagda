@@ -1,0 +1,8 @@
+node_modules/
+dist/
+target/
+electron/index.html
+tauri/ui/index.html
+tauri/src-tauri/gen/
+electron/list.html
+tauri/ui/list.html

@@ -1,0 +1,25 @@
+<!doctype html>
+<html>
+<head>
+<meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'unsafe-inline'">
+<title>Counter</title>
+<style>
+  body { margin: 0; padding: 16px; font: 14px -apple-system, sans-serif; background: #16181c; color: #e6e8eb; }
+  main { max-width: 328px; display: flex; flex-direction: column; gap: 12px; }
+  button { font: inherit; padding: 8px; border-radius: 6px; border: 1px solid #30333a; background: #23262c; color: inherit; }
+</style>
+</head>
+<body>
+<main>
+  <div id="value">0</div>
+  <button id="increment">Increment</button>
+</main>
+<script>
+  let count = 0;
+  document.getElementById("increment").addEventListener("click", () => {
+    document.getElementById("value").textContent = String(++count);
+  });
+</script>
+</body>
+</html>

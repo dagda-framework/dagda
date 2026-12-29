@@ -1,0 +1,6 @@
+
+Medians over samples of each sample's median, in ms (ready in ms from open)
+app                 ready     read  press+see      p95     tree  tree KB
+dagda                 154     0.07       1.06     1.90     0.23      0.5
+electron-script       555     1.04       3.24     4.20     1.95      3.8
+electron-input        568     0.95       5.88     7.58     1.90      4.0

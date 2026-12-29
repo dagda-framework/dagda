@@ -1,0 +1,13 @@
+
+Medians (footprint and rss in MiB, summed over the process tree; scroll MiB is the footprint halfway through the scroll, scroll cpu the CPU ms from the idle reading to just after the scroll, idle cpu the ms over --cpu-window after it)
+app                 rows window ms  footprint  rss MiB  gpu MiB scroll MiB scroll cpu  idle cpu  procs
+dagda              10000     154.8       53.9    107.3     17.0       54.6     1125.3      14.3      1
+dagda             100000     149.5       53.8    107.1     17.0       54.4     1096.3      15.2      1
+electron-dom       10000     783.9      346.6    740.9     40.4      348.6     2061.9       2.0      7
+electron-dom      100000     761.4     1144.2   1538.7     40.6     1145.5     4003.0    2219.2      7
+electron-window    10000     754.9      254.5    645.7     40.6      261.4     1821.6       2.8      7
+electron-window   100000     736.0      254.7    645.5     40.6      261.3     1895.6       3.0      7
+tauri-dom          10000     331.9      276.4    473.9     67.4      279.0     4643.5     447.3      3
+tauri-dom         100000     342.0      829.7   1027.1     66.5      840.3     5884.2     469.8      3
+tauri-window       10000     334.8      202.6    399.9     67.4      212.8     1402.3     440.9      3
+tauri-window      100000     340.7      202.5    400.1     67.4      212.8     1411.6     455.7      3
