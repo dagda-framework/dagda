@@ -17,7 +17,8 @@ builds, runs and checks the trace's shape. Then:
 - a script with an unknown verb is refused before the window opens.
 
 It also plays the portable tests (issue #166: `*.dtest`, the short language
-compiled to the same steps) for counter, menu-bar and paragraph-interleaving,
+compiled to the same steps) for counter, menu-bar, paragraph-interleaving and
+file-shortcuts (file dialogs answered through the driver),
 breaks one paragraph-interleaving expectation on purpose and checks that the
 failure names the file, line and test, the expected and actual values, and a
 PNG capture of the window; and checks that a compile error names its line.
@@ -74,6 +75,7 @@ PORTABLE = {
     "menu-bar": "examples/menu-bar/tests/portable/menu-bar.dtest",
     "paragraph-interleaving": "examples/paragraph-interleaving/tests/portable/paragraph-interleaving.dtest",
     "stable-ids": "tests/scripts/stable-ids/stable-ids.dtest",
+    "file-shortcuts": "examples/file-shortcuts/tests/portable/file-dialogs.dtest",
 }
 # Apps that are not examples.
 APP_DIR = {"stable-ids": "tests/scripts/stable-ids", "paragraph-inspector": "examples/paragraph-interleaving"}
@@ -398,6 +400,22 @@ def main() -> int:
             proc = play(bins["paragraph-interleaving"], typo, out / "paragraph-typo.jsonl")
             check("a portable test that does not compile is refused at its line",
                   proc.returncode == 2 and 'typo.dtest:3: unknown step "press"' in proc.stderr, (proc.returncode, proc.stderr))
+
+        if "file-shortcuts" in chosen:
+            # A dialog answer with no dialog pending fails at its line once
+            # the wait for one times out (#520).
+            nodlg = Path(tmp) / "no-dialog.dtest"
+            nodlg.write_text('test "Save asks nothing"\n  key primary+s\n  answer dialog "out.txt"\n', encoding="utf-8")
+            proc = play(bins["file-shortcuts"], nodlg, out / "file-shortcuts-no-dialog.jsonl")
+            check("an answer with no dialog pending fails at its line after the timeout",
+                  proc.returncode == 1 and 'no-dialog.dtest:3 failed (test "Save asks nothing", step 2): answer dialog "out.txt"' in proc.stderr
+                  and 'timed out after 3000 ms: expected reply {"ok":true,"pending":true}, got {"ok":true,"pending":false' in proc.stderr,
+                  (proc.returncode, proc.stderr))
+            # A script run starts file dialogs in automated mode.
+            mode = Path(tmp) / "dialog-mode.json"
+            mode.write_text('{"steps":[{"driver":{"op":"dialog"},"reply":{"ok":true,"pending":false,"automated":true}}]}', encoding="utf-8")
+            proc = play(bins["file-shortcuts"], mode, out / "file-shortcuts-dialog-mode.jsonl")
+            check("a script run starts file dialogs in automated mode", proc.returncode == 0, proc.stderr.strip())
 
         if "stable-ids" in chosen:
             stable_ids(bins["stable-ids"], out, Path(tmp))

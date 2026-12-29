@@ -281,6 +281,44 @@ reply :: proc(c: ^Line_Cursor, b: ^strings.Builder) -> bool {
 	return true
 }
 
+// `expect dialog [open|save]`, `expect no dialog`, and the same with wait
+// and `within N ms|s` (#520): a driver {"op":"dialog"} request whose reply
+// says whether a file dialog is pending, and of which kind. The wait form
+// sends it again until the reply matches (a driver step with timeout_ms).
+// Written as the inside of a step object, open at the end.
+@(private = "file")
+dialog_check :: proc(c: ^Line_Cursor, b: ^strings.Builder, pending: bool, wait: bool) -> bool {
+	kind := ""
+	if t, has := peek(c); pending && has && t.kind == .Word && t.text != "within" {
+		if t.text != "open" && t.text != "save" {
+			c.err = fmt.tprintf("a dialog is open or save, not %q", t.text)
+			return false
+		}
+		kind = t.text
+		c.at += 1
+	}
+	timeout := SCRIPT_WAIT_DEFAULT_MS
+	if _, within := next_word(c, "within"); within {
+		if !wait {
+			c.err = "only wait takes within"
+			return false
+		}
+		n := need_int(c, "the timeout") or_return
+		unit, _ := next_word(c, "ms", "s")
+		timeout = unit == "s" ? n * 1000 : n
+	}
+	strings.write_string(b, `{"driver":{"op":"dialog"},"reply":{"ok":true,"pending":`)
+	strings.write_string(b, pending ? "true" : "false")
+	if len(kind) > 0 {
+		fmt.sbprintf(b, `,"kind":"%s"`, kind)
+	}
+	strings.write_byte(b, '}')
+	if wait {
+		fmt.sbprintf(b, `,"timeout_ms":%d`, timeout)
+	}
+	return true
+}
+
 // portable_compile compiles src into a #147 script (`{"steps":[...]}`) in
 // out, and appends one Portable_Source per step. On error, err_line is the
 // 1-based source line.
@@ -414,6 +452,17 @@ portable_compile :: proc(src: string, out: ^strings.Builder, sources: ^[dynamic]
 				fmt.sbprintf(&s, `,"reply":{{"ok":true,"revision":%d}}`, n)
 				break
 			}
+			if w, dlg := next_word(&c, "dialog", "no"); dlg {
+				if w == "no" {
+					if _, d := next_word(&c, "dialog"); !d {
+						c.err = "after 'no', write dialog"
+						ok = false
+						break
+					}
+				}
+				ok = dialog_check(&c, &s, w == "dialog", verb == "wait")
+				break
+			}
 			fmt.sbprintf(&s, `{{"%s":`, verb)
 			ok = condition(&c, &s)
 			if _, within := next_word(&c, "within"); ok && within {
@@ -458,13 +507,72 @@ portable_compile :: proc(src: string, out: ^strings.Builder, sources: ^[dynamic]
 			driver.write_json_string(&s, arg)
 			strings.write_string(&s, "}}")
 			ok = ok && reply(&c, &s)
+		case "answer", "cancel":
+			// answer dialog "path"... [filter N] | answer dialog error "message" |
+			// cancel dialog, each [-> refused ERROR]: wait for a pending file
+			// dialog, then answer it through the driver (dialog-answer).
+			if _, d := next_word(&c, "dialog"); !d {
+				c.err = fmt.tprintf("write %s dialog", verb)
+				ok = false
+				break
+			}
+			fmt.sbprintf(&s, `{{"driver":{{"op":"dialog"}},"reply":{{"ok":true,"pending":true}},"timeout_ms":%d,"name":`, SCRIPT_WAIT_DEFAULT_MS)
+			driver.write_json_string(&s, text)
+			strings.write_string(&s, `},{"driver":{"op":"dialog-answer",`)
+			steps = 2
+			status := "ok"
+			if verb == "cancel" {
+				strings.write_string(&s, `"cancel":true}`)
+				status = "cancelled"
+			} else if _, e := next_word(&c, "error"); e {
+				msg: string
+				msg, ok = need_str(&c, "the error message")
+				strings.write_string(&s, `"error":`)
+				driver.write_json_string(&s, msg)
+				strings.write_byte(&s, '}')
+				status = "error"
+			} else {
+				strings.write_string(&s, `"paths":[`)
+				count := 0
+				for t, has := peek(&c); has && t.kind == .Str; t, has = peek(&c) {
+					if len(t.text) == 0 {
+						c.err = "a path cannot be empty"
+						ok = false
+						break
+					}
+					if count > 0 {
+						strings.write_byte(&s, ',')
+					}
+					driver.write_json_string(&s, t.text)
+					count += 1
+					c.at += 1
+				}
+				strings.write_byte(&s, ']')
+				if ok && count == 0 {
+					c.err = "answer dialog needs a \"path\" (or several), or error \"message\""
+					ok = false
+				}
+				if _, f := next_word(&c, "filter"); ok && f {
+					n: int
+					n, ok = need_int(&c, "the filter's index")
+					fmt.sbprintf(&s, `,"filter":%d`, n)
+				}
+				strings.write_byte(&s, '}')
+			}
+			if ok {
+				mark := strings.builder_len(s)
+				ok = reply(&c, &s)
+				if ok && strings.builder_len(s) == mark {
+					fmt.sbprintf(&s, `,"reply":{{"ok":true,"status":"%s"}}`, status)
+				}
+			}
 		case "capture", "dump":
 			v, has := need_str(&c, "a file path")
 			ok = has
 			fmt.sbprintf(&s, `{{"%s":`, verb == "capture" ? "snap" : "tree")
 			driver.write_json_string(&s, v)
 		case:
-			return line_no, fmt.tprintf("unknown step %q; steps are tap, right-tap, hover, type, key, preedit, invoke, expect, wait, preview, commit, capture and dump", verb)
+			return line_no, fmt.tprintf("unknown step %q; steps are tap, right-tap, hover, type, key, preedit, invoke, expect, wait, preview, commit, answer, cancel, capture and dump", verb)
 		}
 		if !ok {
 			return line_no, len(c.err) > 0 ? c.err : "this step is incomplete"

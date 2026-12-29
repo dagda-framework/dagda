@@ -775,6 +775,16 @@ jobs:
           SDL_VIDEODRIVER=dummy python3 examples/file-shortcuts/tests/dialog_e2e_test.py
           SDL_VIDEODRIVER=offscreen python3 examples/file-shortcuts/tests/dialog_e2e_test.py
 
+      - name: Play the file-shortcuts portable dialog test (#520)
+        env:
+          SDL_AUDIODRIVER: dummy
+        run: |
+          mkdir -p build
+          ./scripts/odin.sh build examples/file-shortcuts -collection:dagda=. -out:build/file-shortcuts
+          for backend in dummy offscreen; do
+            SDL_VIDEODRIVER="$backend" ./build/file-shortcuts --script examples/file-shortcuts/tests/portable/file-dialogs.dtest
+          done
+
       - name: Build the title window and counter example
         run: |
           mkdir -p build

@@ -85,7 +85,7 @@ not open fails (`window 7 is not open`). Under `run` the one window is 1;
 | `text` | string | Injects committed text input. |
 | `preedit` | string | Injects an IME composition (uncommitted). |
 | `invoke` | target, optional `"action"` | Sends `{"op":"invoke"}` for the element through the driver. |
-| `driver` | a driver request object | Sends any driver request (`preview`, `commit`, `edits`, `capture`, ...). |
+| `driver` | a driver request object, optional `"timeout_ms"` | Sends any driver request (`preview`, `commit`, `edits`, `capture`, ...). With `"timeout_ms"`, sends it again (at most every 50 ms) until the reply matches, and fails at the timeout; only read-only requests (`dialog`, `tree`, `edits`, ...) may be repeated this way. |
 | `wait` | condition, optional `"timeout_ms"` (3000) | Passes as soon as the condition holds; fails at the timeout. |
 | `expect` | condition, or `{..., "missing": true}` | Passes only if the condition holds now. |
 | `calls` | array of callback objects | The callbacks since the previous `calls` step, in order, each matching by subset; the count must be exact. |
@@ -94,6 +94,17 @@ not open fails (`window 7 is not open`). Under `run` the one window is 1;
 `invoke` and `driver` steps expect a reply matching `{"ok":true}`; give
 `"reply": {...}` to expect something else, for example
 `{"ok": false, "error": "Unsupported_Action"}`.
+
+### File dialogs
+
+A script cannot answer a native Open or Save panel, so in a `--script` run
+every window's file dialogs start in automated mode (as if the script had
+sent `{"op":"dialog-mode","automated":true}` first): `show_open_dialog` and
+`show_save_dialog` open no panel, even on a desktop, and the dialog waits
+for a driver `dialog-answer`. A script can send `dialog-mode` with
+`"automated": false` to turn that off. The driver ops are in
+[examples/file-shortcuts/README.md](../examples/file-shortcuts/README.md);
+a `.dtest` answers with `answer dialog` and `cancel dialog`, below.
 
 ### Local input and driver actions stay distinct
 
@@ -157,12 +168,50 @@ literal above 18446744073709551615 (or a JSON number below
 | `expect revision T == N` | `driver` `{"op":"edits"}`, reply `{"ok":true,"revision":N}` |
 | `preview T EDIT rev N "text" [-> refused ERROR]` | `driver` `{"op":"preview"}` with a text argument |
 | `commit T EDIT rev N "text" [-> refused ERROR]` | `driver` `{"op":"commit"}` with a text argument |
+| `expect dialog [open\|save]`, `expect no dialog` | `driver` `{"op":"dialog"}`, reply `{"ok":true,"pending":true}` (with `"kind"`) or `{"pending":false}` |
+| `wait dialog [open\|save] [within N ms\|s]`, `wait no dialog [...]` | the same `driver` step with `"timeout_ms"` (3000 by default), sent again until it matches |
+| `answer dialog "path" ["path" ...] [filter N] [-> refused ERROR]` | a `wait dialog`, then `driver` `{"op":"dialog-answer","paths":[...]}`, reply `{"ok":true,"status":"ok"}` |
+| `answer dialog error "message" [-> refused ERROR]` | a `wait dialog`, then `dialog-answer` with `"error"`, reply status `error` |
+| `cancel dialog [-> refused ERROR]` | a `wait dialog`, then `dialog-answer` with `"cancel":true`, reply status `cancelled` |
 | `capture "path"`, `dump "path"` | `snap`, `tree` |
 
 A condition C is `text T == "..."`, `T` (it exists), `tree has T`,
 `tree missing T` (no such element), `shown T` (painted) or `hidden T` (in
 the tree, not painted: a closed menu's items). Driver requests given a role
 target are sent with the ID that role resolves to when the step runs.
+
+**File dialogs** (#520). A step that opens an Open or Save dialog is local
+input (`key primary+o`, `tap "cmd.save_as"`); the answer is a driver
+request, as a socket client's would be, so the app's `File_Dialog_Callback`
+runs with the `dialog-answer` as its cause. A `.dtest` runs with file
+dialogs in automated mode (above), so no native panel opens:
+
+```text
+test "Save As asks where to save"
+  key primary+shift+s
+  expect dialog save
+  answer dialog "/tmp/saved.txt"
+  expect text "doc.status" == "new=0 open=0 save=0 save_as=1 | save:ok"
+
+test "backing out saves nothing"
+  key primary+shift+s
+  cancel dialog
+  expect no dialog
+```
+
+`answer dialog` and `cancel dialog` first wait up to 3 s for a dialog to be
+pending (each is two steps, named by the same line); for a dialog that takes
+longer, put `wait dialog within 10 s` before it. With none pending, the step
+fails at the timeout:
+
+```text
+test no-dialog.dtest:3 failed (test "Save asks nothing", step 2): answer dialog "out.txt"
+  timed out after 3000 ms: expected reply {"ok":true,"pending":true}, got {"ok":true,"pending":false,"automated":true,"armed":false}
+```
+
+Several paths answer a multi-select Open dialog; more than one path to a
+single-select dialog is refused (`-> refused Too_Many_Paths` expects that).
+`filter N` reports which filter was chosen (`filter_index`).
 
 A file that does not compile is refused before the window opens, exit 2:
 `test typo.dtest:3: unknown step "press"; steps are ...`.
@@ -181,7 +230,7 @@ test broken-paragraph.dtest:31 failed (test "a composition in B survives a remot
 ```
 
 The trace line is printed only with `--trace`. The examples are
-`examples/{counter,menu-bar,paragraph-interleaving}/tests/portable/*.dtest`;
+`examples/{counter,menu-bar,paragraph-interleaving,file-shortcuts}/tests/portable/*.dtest`;
 `tests/scripts/run_scripts.py` plays them and the failure above on every CI
 host.
 
@@ -339,6 +388,8 @@ caused by a script `text` input. The last record is `exit` with code 1.
 - `examples/file-shortcuts/tests/scripts/open-dialog.json`: the Open
   shortcut asks for a dialog (#191) and a driver answers it; the trace shows
   the local `handle` and the `file_dialog` result caused by `dialog-answer`.
+  `examples/file-shortcuts/tests/portable/file-dialogs.dtest` opens, saves,
+  cancels and fails dialogs in the short form.
 - `examples/box-edit/tests/scripts/box-edit.json`: typing, an IME composition
   (start, commit, end), revisions, a driver edit carrying a credential, and a
   stale driver edit refused.

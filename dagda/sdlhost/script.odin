@@ -24,6 +24,9 @@ import sdl "vendor:sdl3"
 // input, requests and callbacks it caused are the records between them.
 
 SCRIPT_WAIT_DEFAULT_MS :: 3000
+// A driver step with "timeout_ms" (#520) re-sends its read-only request at
+// most this often until the reply matches.
+SCRIPT_POLL_INTERVAL_MS :: 50
 
 Script_Verb :: enum u8 {
 	Click,
@@ -62,7 +65,10 @@ Script_Step :: struct {
 	verb:       Script_Verb,
 	arg:        json.Value, // the verb's value; borrowed from Script_Run.root
 	name:       string,     // optional label
-	timeout_ms: u64,        // wait only
+	timeout_ms: u64,        // wait, and a polled driver step
+	// driver: "timeout_ms" was given, so the request is re-sent until its
+	// reply matches or the timeout passes (#520). Read-only requests only.
+	poll:       bool,
 	action:     string,     // invoke only; default "activate"
 	reply:      json.Value, // driver/invoke: expected reply subset; nil means {"ok":true}
 	// "window": N (#296): the window the step acts on and reads. Without it,
@@ -81,6 +87,7 @@ Script_Run :: struct {
 	step_line:     int, // trace line of the current step's "step" record
 	waiting:       bool,
 	wait_start:    u64,
+	last_poll:     u64, // a polled driver step's last attempt
 	serial_before: u64,
 	done:          bool,
 	failed:        bool,
@@ -182,6 +189,7 @@ script_parse_step :: proc(raw: json.Value) -> (step: Script_Step, err: string) {
 				return {}, "\"timeout_ms\" must be a non-negative number"
 			}
 			step.timeout_ms = u64(n)
+			step.poll = true
 			continue
 		case "action":
 			s, ok := json_source_string(value)
@@ -234,6 +242,9 @@ script_parse_step :: proc(raw: json.Value) -> (step: Script_Step, err: string) {
 	}
 	if step.verb == .Wait && step.timeout_ms == 0 {
 		step.timeout_ms = SCRIPT_WAIT_DEFAULT_MS
+	}
+	if step.verb != .Driver {
+		step.poll = false
 	}
 	if len(step.action) == 0 {
 		step.action = "activate"
@@ -605,6 +616,37 @@ script_input_kind :: proc(verb: Script_Verb) -> string {
 	return ""
 }
 
+// script_driver_step sends a driver step's request, its "id" selector
+// resolved to an ID now, and checks the reply.
+@(private = "file")
+script_driver_step :: proc(run: ^Script_Run, h: ^Host, step: Script_Step) -> (ok: bool, fatal: bool) {
+	req, is_obj := step.arg.(json.Object)
+	sel, by_selector := req["id"].(json.Object)
+	if !is_obj || !by_selector {
+		return script_driver(run, h, step, json_text(step.arg))
+	}
+	// "id": {selector} names the element as a target does; the request
+	// goes out with the ID it resolves to now.
+	tree, has_tree := script_tree(h)
+	if !has_tree {
+		fmt.sbprintf(&run.error, "the frame cannot be inspected")
+		return false, false
+	}
+	el, found := script_pick(run, tree, sel)
+	n, _ := json_id(el["id"])
+	json.destroy_value(tree.value)
+	if !found {
+		return false, false
+	}
+	fmt.sbprintf(&run.detail, `,"id":%d`, n)
+	resolved := make(json.Object, context.temp_allocator)
+	for k, v in req {
+		resolved[k] = v
+	}
+	resolved["id"] = json_id_value(n)
+	return script_driver(run, h, step, json_text(json.Value(resolved)))
+}
+
 // script_begin runs step k (1-based). It returns false when the step failed
 // at once; a wait that is not yet true leaves run.waiting set.
 @(private = "file")
@@ -666,31 +708,27 @@ script_begin :: proc(run: ^Script_Run, h: ^Host, k: int) -> (ok: bool, fatal: bo
 		line := fmt.tprintf(`{{"op":"invoke","id":%d,"action":%s}}`, n, json_quote(step.action))
 		return script_driver(run, h, step, line)
 	case .Driver:
-		req, is_obj := step.arg.(json.Object)
-		sel, by_selector := req["id"].(json.Object)
-		if !is_obj || !by_selector {
-			return script_driver(run, h, step, json_text(step.arg))
+		if !step.poll {
+			return script_driver_step(run, h, step)
 		}
-		// "id": {selector} names the element as a target does; the request
-		// goes out with the ID it resolves to now.
-		tree, has_tree := script_tree(h)
-		if !has_tree {
-			fmt.sbprintf(&run.error, "the frame cannot be inspected")
-			return false, false
+		// A polled request is sent again until it matches, so it must not
+		// change the app.
+		if run.srv != nil {
+			if access, known, _ := driver.request_access(run.srv, json_text(step.arg)); known && access != .Read {
+				fmt.sbprintf(&run.error, "a driver step with timeout_ms sends its request again until the reply matches, so it must be read-only; %s changes the app", json_text(step.arg.(json.Object)["op"]))
+				return false, false
+			}
 		}
-		el, found := script_pick(run, tree, sel)
-		n, _ := json_id(el["id"])
-		json.destroy_value(tree.value)
-		if !found {
-			return false, false
+		run.last_poll = sdl.GetTicks()
+		ok, fatal = script_driver_step(run, h, step)
+		if !ok && !fatal {
+			strings.builder_reset(&run.error)
+			strings.builder_reset(&run.detail)
+			run.waiting = true
+			run.wait_start = run.last_poll
+			return true, false
 		}
-		fmt.sbprintf(&run.detail, `,"id":%d`, n)
-		resolved := make(json.Object, context.temp_allocator)
-		for k, v in req {
-			resolved[k] = v
-		}
-		resolved["id"] = json_id_value(n)
-		return script_driver(run, h, step, json_text(json.Value(resolved)))
+		return ok, fatal
 	case .Wait:
 		if !script_check(run, h, step.arg.(json.Object), false) {
 			run.waiting = true
@@ -880,7 +918,32 @@ script_tick :: proc(run: ^Script_Run, fallback: ^Host) -> (done: bool, exit_code
 			return true, 1
 		}
 		h = resolved
-		if script_check(run, h, step.arg.(json.Object), false) {
+		if step.verb == .Driver {
+			// A polled driver step (#520): send it again, not every pass.
+			now := sdl.GetTicks()
+			if now - run.last_poll < SCRIPT_POLL_INTERVAL_MS && now - run.wait_start < step.timeout_ms {
+				return false, 0
+			}
+			run.last_poll = now
+			strings.builder_reset(&run.error)
+			strings.builder_reset(&run.detail)
+			trace_inject_source = .Script
+			ok, fatal := script_driver_step(run, h, step)
+			trace_inject_source = .Device
+			if ok {
+				run.waiting = false
+			} else if fatal || now - run.wait_start >= step.timeout_ms {
+				if !fatal {
+					last := strings.clone(strings.to_string(run.error), context.temp_allocator)
+					strings.builder_reset(&run.error)
+					fmt.sbprintf(&run.error, "timed out after %d ms: %s", step.timeout_ms, last)
+				}
+				script_fail(run, h)
+				return true, 1
+			} else {
+				return false, 0
+			}
+		} else if script_check(run, h, step.arg.(json.Object), false) {
 			run.waiting = false
 		} else if sdl.GetTicks() - run.wait_start >= step.timeout_ms {
 			strings.builder_reset(&run.error)

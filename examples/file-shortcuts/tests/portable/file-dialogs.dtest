@@ -1,0 +1,36 @@
+# File dialogs answered from a portable test (#520). The shortcuts are local
+# key presses; the answers go through the driver (dialog-answer). A --script
+# run starts file dialogs in automated mode, so no native panel opens even
+# on a desktop.
+
+test "the Open shortcut asks for files and a driver answers with two"
+  expect no dialog
+  key primary+o
+  expect dialog open
+  answer dialog "/tmp/first.md" "/tmp/second.txt"
+  expect no dialog
+  expect text "doc.status" == "new=0 open=1 save=0 save_as=0 | open:ok"
+
+test "Save writes in place without asking"
+  key primary+s
+  expect no dialog
+  expect text "doc.status" == "new=0 open=1 save=1 save_as=0 | open:ok"
+
+test "Save As asks where to save"
+  key primary+shift+s
+  wait dialog save
+  answer dialog "/tmp/first" "/tmp/second" -> refused Too_Many_Paths
+  expect dialog save
+  answer dialog "/tmp/saved.txt"
+  expect text "doc.status" == "new=0 open=1 save=1 save_as=1 | save:ok"
+
+test "backing out of Save As saves nothing"
+  key primary+shift+s
+  cancel dialog
+  expect no dialog
+  expect text "doc.status" == "new=0 open=1 save=1 save_as=2 | save:cancelled"
+
+test "a dialog that fails reports the error"
+  key primary+o
+  answer dialog error "the disk is full"
+  expect text "doc.status" == "new=0 open=2 save=1 save_as=2 | open:error"

@@ -88,6 +88,60 @@ test_portable_errors_name_the_line :: proc(t: ^testing.T) {
 	compile_err(t, "# nothing\n", 1, "no steps")
 }
 
+// File dialogs (#520): expect/wait check {"op":"dialog"}; answer and cancel
+// wait for a pending dialog (a polled driver step), then send dialog-answer.
+@(test)
+test_portable_file_dialog_steps :: proc(t: ^testing.T) {
+	defer free_all(context.temp_allocator)
+	src := `test "files"
+  expect dialog
+  expect dialog save
+  expect no dialog
+  wait dialog open within 2 s
+  wait no dialog
+  answer dialog "/tmp/a.md" "/tmp/b.txt" filter 1
+  answer dialog "out.txt" -> refused Too_Many_Paths
+  answer dialog error "disk full"
+  cancel dialog
+`
+	sources := compile_ok(t, src, `{"steps":[
+		{"driver":{"op":"dialog"},"reply":{"ok":true,"pending":true},"name":"expect dialog"},
+		{"driver":{"op":"dialog"},"reply":{"ok":true,"pending":true,"kind":"save"},"name":"expect dialog save"},
+		{"driver":{"op":"dialog"},"reply":{"ok":true,"pending":false},"name":"expect no dialog"},
+		{"driver":{"op":"dialog"},"reply":{"ok":true,"pending":true,"kind":"open"},"timeout_ms":2000,"name":"wait dialog open within 2 s"},
+		{"driver":{"op":"dialog"},"reply":{"ok":true,"pending":false},"timeout_ms":3000,"name":"wait no dialog"},
+		{"driver":{"op":"dialog"},"reply":{"ok":true,"pending":true},"timeout_ms":3000,"name":"answer dialog \"/tmp/a.md\" \"/tmp/b.txt\" filter 1"},
+		{"driver":{"op":"dialog-answer","paths":["/tmp/a.md","/tmp/b.txt"],"filter":1},"reply":{"ok":true,"status":"ok"},"name":"answer dialog \"/tmp/a.md\" \"/tmp/b.txt\" filter 1"},
+		{"driver":{"op":"dialog"},"reply":{"ok":true,"pending":true},"timeout_ms":3000,"name":"answer dialog \"out.txt\" -> refused Too_Many_Paths"},
+		{"driver":{"op":"dialog-answer","paths":["out.txt"]},"reply":{"ok":false,"error":"Too_Many_Paths"},"name":"answer dialog \"out.txt\" -> refused Too_Many_Paths"},
+		{"driver":{"op":"dialog"},"reply":{"ok":true,"pending":true},"timeout_ms":3000,"name":"answer dialog error \"disk full\""},
+		{"driver":{"op":"dialog-answer","error":"disk full"},"reply":{"ok":true,"status":"error"},"name":"answer dialog error \"disk full\""},
+		{"driver":{"op":"dialog"},"reply":{"ok":true,"pending":true},"timeout_ms":3000,"name":"cancel dialog"},
+		{"driver":{"op":"dialog-answer","cancel":true},"reply":{"ok":true,"status":"cancelled"},"name":"cancel dialog"}
+	]}`)
+	want_lines := []int{2, 3, 4, 5, 6, 7, 7, 8, 8, 9, 9, 10, 10}
+	testing.expect_value(t, len(sources), len(want_lines))
+	for l, i in want_lines {
+		if i < len(sources) {
+			testing.expect_value(t, sources[i].line, l)
+		}
+	}
+
+	compile_err(t, "test \"a\"\n  answer \"x\"\n", 2, "write answer dialog")
+	compile_err(t, "test \"a\"\n  cancel\n", 2, "write cancel dialog")
+	compile_err(t, "test \"a\"\n  answer dialog\n", 2, "answer dialog needs a \"path\"")
+	compile_err(t, "test \"a\"\n  answer dialog filter 1\n", 2, "answer dialog needs a \"path\"")
+	compile_err(t, "test \"a\"\n  answer dialog \"\"\n", 2, "a path cannot be empty")
+	compile_err(t, "test \"a\"\n  answer dialog \"a\" filter\n", 2, "the filter's index, a number")
+	compile_err(t, "test \"a\"\n  answer dialog error\n", 2, "the error message")
+	compile_err(t, "test \"a\"\n  cancel dialog \"x\"\n", 2, "unexpected")
+	compile_err(t, "test \"a\"\n  cancel dialog -> nope\n", 2, "after ->, write ok or refused")
+	compile_err(t, "test \"a\"\n  expect dialog folder\n", 2, `a dialog is open or save, not "folder"`)
+	compile_err(t, "test \"a\"\n  expect no\n", 2, "after 'no', write dialog")
+	compile_err(t, "test \"a\"\n  expect dialog within 2 s\n", 2, "only wait takes within")
+	compile_err(t, "test \"a\"\n  wait dialog within\n", 2, "the timeout, a number")
+}
+
 // times accepts 1 to 1000 inclusive; outside that the line is refused and
 // nothing is expanded.
 @(test)

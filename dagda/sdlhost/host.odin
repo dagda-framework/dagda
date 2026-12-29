@@ -5425,6 +5425,9 @@ run :: proc(app: App, opts: Run_Options = {}) -> int {
 	// The rawptr conversion tells the compiler that this escape is intended.
 	run_host := (^Host)(rawptr(&h))
 	h.app = app
+	// A script cannot answer a native panel, so in a --script run file
+	// dialogs start in automated mode (#520); dialog-mode can turn it off.
+	h.file_dialog.automated_mode = len(opts.script_path) > 0
 	edit_trace_init(&h.edit_trace)
 	defer edit_trace_destroy(&h.edit_trace)
 	prev_tracer := tracer_active
