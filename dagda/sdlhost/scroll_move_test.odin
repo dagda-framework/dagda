@@ -111,6 +111,7 @@ test_scroll_move_matches_rebuild :: proc(t: ^testing.T) {
 		dagda.frame_destroy(&h.driver_frame)
 		dagda.frame_destroy(&h.frame)
 		delete(h.label_styles)
+		delete(h.frame_el_index)
 	}
 	h.app = {
 		user_data         = &a,
