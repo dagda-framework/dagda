@@ -179,6 +179,7 @@ shadow_kind_paints :: proc(kind: dagda.Element_Kind) -> bool {
 // table. Returns false on allocation failure.
 @(private = "package")
 host_resolve_shadows :: proc(h: ^Host) -> bool {
+	h.shadow_gen += 1
 	clear(&h.shadows)
 	h.canvas_shadow_count = 0
 	h.frame.shadows = nil
@@ -1332,4 +1333,32 @@ popup_shadow_draw :: proc(h: ^Host, rect: dagda.Rect, win_clip: sdl.Rect, scale_
 	}
 	b := scale_frect({rect.x, rect.y, rect.width, rect.height}, scale_x, scale_y)
 	_ = shadow_paint(h, {kind = .Rectangle, b = b}, s, scale_x, scale_y, 1, win_clip, 0, slot, i32(level))
+}
+
+// host_shadow_of is dagda.shadow_of over h.frame.shadows through an id
+// index once the table is long: button surface shadows add one entry per
+// button, and painting looks a shadow up for every element it draws (#506).
+@(private = "package")
+host_shadow_of :: proc(h: ^Host, id: dagda.Object_Id) -> (dagda.Shadow, bool) {
+	shadows := h.frame.shadows
+	if len(shadows) <= HOST_TABLE_LINEAR_THRESHOLD {
+		return dagda.shadow_of(h.frame, id)
+	}
+	if h.shadow_index_gen != h.shadow_gen || h.shadow_index_data != raw_data(shadows) || h.shadow_index_len != len(shadows) {
+		clear(&h.shadow_index)
+		for entry, i in shadows {
+			if !dagda.shadow_valid(entry.shadow) {
+				continue
+			}
+			if _, seen := h.shadow_index[entry.id]; !seen {
+				h.shadow_index[entry.id] = i
+			}
+		}
+		h.shadow_index_gen, h.shadow_index_data, h.shadow_index_len = h.shadow_gen, raw_data(shadows), len(shadows)
+	}
+	i, found := h.shadow_index[id]
+	if !found {
+		return {}, false
+	}
+	return shadows[i].shadow, true
 }

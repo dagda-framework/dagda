@@ -247,7 +247,7 @@ element_paint_visible :: proc(h: ^Host, el: dagda.Resolved_Element, b: dagda.Rec
 	if paint_intersects({box.x-pad,box.y-pad,box.w+2*pad,box.h+2*pad}, clip) { return true }
 	angle := dagda.rotation_of(h.frame, el.info.id)
 	scale := frame_canvas_scale(h.frame, el.zoomed)
-	if sh, ok := dagda.shadow_of(h.frame, el.info.id); ok {
+	if sh, ok := host_shadow_of(h, el.info.id); ok {
 		x0,y0,x1,y1, valid := dagda.shadow_extent({box.x,box.y,box.w,box.h}, angle, sh, scale*sx, scale*sy)
 		if valid && paint_intersects({f32(x0), f32(y0), f32(x1-x0), f32(y1-y0)}, clip) { return true }
 	}
@@ -333,6 +333,10 @@ Paint_Table_Facts :: struct {
 	any_blur:          bool,
 	any_shadow:        bool,
 	max_stroke_width:  f32,
+	// Button styles: the largest pressed offset (either axis, canvas units)
+	// and font size.
+	max_pressed_offset: f32,
+	max_button_font:    f32,
 }
 
 // paint_table_facts scans the tables once per rebuild, and again when either
@@ -358,6 +362,12 @@ paint_table_facts :: proc(h: ^Host) -> Paint_Table_Facts {
 	}
 	for entry in h.button_styles {
 		st := entry.style
+		if p, ok := st.pressed_offset.?; ok && !math.is_nan(p.x) && !math.is_inf(p.x) && !math.is_nan(p.y) && !math.is_inf(p.y) {
+			f.max_pressed_offset = max(f.max_pressed_offset, abs(p.x), abs(p.y))
+		}
+		if size, ok := st.font_size.?; ok && size > f.max_button_font && !math.is_inf(size) {
+			f.max_button_font = size
+		}
 		for s in ([4]Maybe(dagda.Surface){st.surface, st.hover_surface, st.pressed_surface, st.disabled_surface}) {
 			if surface, ok := s.?; ok {
 				if bb, has_bb := dagda.surface_backdrop_blur(surface); has_bb && dagda.backdrop_blur_valid(bb) {
@@ -377,12 +387,18 @@ paint_table_facts :: proc(h: ^Host) -> Paint_Table_Facts {
 // to pixels (every row of a scroll container shares one).
 @(private = "package")
 Paint_Cull :: struct {
-	enabled:      bool, // no rotations, shadows or text paths in the frame
+	enabled:      bool, // no rotations or text paths in the frame
 	shapes:       bool, // no graphic shadows or backdrop blur
+	buttons:      bool, // no backdrop blur
 	sx, sy:       f32,
 	shape_margin: [2]f32, // indexed by el.zoomed
 	label_margin: [2]f32,
 	label_band:   [2]f32, // one ink band, for the combining-mark check
+	button_margin: [2]f32,
+	button_band:   [2]f32,
+	// How far, in device pixels, the farthest-reaching shadow in the frame
+	// paints above or below its element; added to every margin.
+	shadow_reach: [2]f32,
 	clip_ok:      bool,
 	clip_src:     dagda.Rect,
 	clip_px:      sdl.Rect,
@@ -391,12 +407,30 @@ Paint_Cull :: struct {
 @(private = "package")
 paint_cull_begin :: proc(h: ^Host, sx, sy: f32) -> (c: Paint_Cull) {
 	c.sx, c.sy = sx, sy
-	c.enabled = len(h.frame.rotations) == 0 && len(h.frame.shadows) == 0 && len(h.frame.text_paths) == 0
+	c.enabled = len(h.frame.rotations) == 0 && len(h.frame.text_paths) == 0
 	if !c.enabled {
 		return
 	}
 	facts := paint_table_facts(h)
 	c.shapes = !facts.any_blur && !facts.any_shadow
+	c.buttons = !facts.any_blur
+	// One pass over the frame's shadows (button surface shadows add one per
+	// button) instead of a shadow_of lookup per element (#506).
+	for entry in h.frame.shadows {
+		sh := entry.shadow
+		if !dagda.shadow_valid(sh) {
+			continue
+		}
+		for zoomed in 0 ..= 1 {
+			k := frame_canvas_scale(h.frame, zoomed == 1) * sy
+			reach := (abs(sh.offset.y) + max(sh.spread, 0)) * k + f32(dagda.shadow_margin_px(sh.blur * k)) + 2
+			if !(reach < 1e8) {
+				c.enabled = false
+				return
+			}
+			c.shadow_reach[zoomed] = max(c.shadow_reach[zoomed], reach)
+		}
+	}
 	// Focus ring, rounding to whole pixels and the damage pass's own padding.
 	pad := 3 * max(sx, sy) + 6
 	ink := font_ink_extent_y_bound(&h.font)
@@ -406,6 +440,12 @@ paint_cull_begin :: proc(h: ^Host, sx, sy: f32) -> (c: Paint_Cull) {
 		px := max(24 * frame_text_scale(h.frame, z), z ? 6 : 12)
 		c.label_band[zoomed] = ink * px * sy + 4
 		c.label_margin[zoomed] = 3 * c.label_band[zoomed] + pad
+		// Buttons paint their face moved by the pressed offset, and their
+		// text at no more than the largest style font (element_paint_visible).
+		scale := frame_canvas_scale(h.frame, z)
+		bpx := max(max(18 * frame_text_scale(h.frame, z), 11), facts.max_button_font * scale, px)
+		c.button_band[zoomed] = ink * bpx * sy + 4
+		c.button_margin[zoomed] = 3 * c.button_band[zoomed] + facts.max_pressed_offset * scale * sy + pad
 	}
 	return
 }
@@ -437,10 +477,14 @@ paint_cull_clip :: proc(c: ^Paint_Cull, el: dagda.Resolved_Element, output: sdl.
 // - single-line labels: three times the tallest face's ink band, as the
 //   damage pass allows for combining marks; a label within eight bands
 //   with stacked marks takes the full path;
-// - handles and custom elements: their bounds.
+// - buttons: the label band at the largest button style font, plus the
+//   largest pressed offset;
+// - handles and custom elements: their bounds;
+// - and, for all of them, the farthest any shadow in the frame reaches.
 //
-// Anything else (buttons, lines, paths), and every element of a frame with
-// rotations, shadows, text paths or backdrop blur, takes the full path.
+// Anything else (lines, paths), and every element of a frame with
+// rotations or text paths, takes the full path, as do shapes when a graphic
+// has its own shadow or backdrop blur, and buttons when anything blurs.
 @(private = "package")
 paint_cull_far_outside :: proc(c: ^Paint_Cull, el: dagda.Resolved_Element, b: dagda.Rect, clip: sdl.Rect) -> bool {
 	if clip.w <= 0 || clip.h <= 0 {
@@ -461,16 +505,22 @@ paint_cull_far_outside :: proc(c: ^Paint_Cull, el: dagda.Resolved_Element, b: da
 		margin = c.shape_margin[z]
 	case .Label:
 		margin = c.label_margin[z]
+	case .Button:
+		if !c.buttons {
+			return false
+		}
+		margin = c.button_margin[z]
 	case:
 		return false
 	}
+	margin += c.shadow_reach[z]
 	top := b.y * c.sy
 	bottom := (b.y + b.height) * c.sy
 	if bottom + margin > f32(clip.y) && top - margin < f32(clip.y + clip.h) {
 		return false
 	}
-	if el.kind == .Label {
-		near := 8 * c.label_band[z]
+	if el.kind == .Label || el.kind == .Button {
+		near := 8 * (el.kind == .Label ? c.label_band[z] : c.button_band[z]) + c.shadow_reach[z]
 		if bottom + near > f32(clip.y) && top - near < f32(clip.y + clip.h) {
 			if _, stacked := text_marks(el.text); stacked {
 				return false

@@ -1248,6 +1248,7 @@ Host :: struct {
 	reduced_motion_override: Reduced_Motion_Override,
 	system_reduced_motion:   bool,
 	needs_redraw:         bool,
+	paint_memo:           Paint_Memo,
 	present_pace:         Present_Pace,
 	closing:              bool, // set by multi-window close before deferred teardown
 	frame_serial:         u64, // rebuilds so far; tree and capture report it
@@ -1341,6 +1342,13 @@ Host :: struct {
 	display_sim:      ^Display_Sim_State,
 	own_display_sim:  Display_Sim_State,
 	shadows:          [dynamic]dagda.Element_Shadow, // backs frame.shadows (#310)
+	// host_shadow_of's id index over frame.shadows: the first valid entry
+	// of each id, built for shadow_gen and the slice it was built from.
+	shadow_gen:         u64,
+	shadow_index:       map[dagda.Object_Id]int,
+	shadow_index_gen:   u64,
+	shadow_index_data:  rawptr,
+	shadow_index_len:   int,
 	shadow_cache:     Shadow_Cache,                  // cached shadow rasters (#310)
 	// Surface reports and the bevel/gradient texture cache (#312). The
 	// frame borrows surface_reports; this array owns it.
@@ -1550,6 +1558,7 @@ host_rebuild_frame :: proc(h: ^Host) -> bool {
 		probe_work.builds += 1
 		if probe.active != .None { probe.builds += 1 }
 	}
+	h.scroll.build_gen += 1
 	perf_begin_build(h)
 	builder_start := sdl.GetTicksNS()
 	resolver_start: u64
@@ -1946,6 +1955,46 @@ palette_over :: proc(top, base: dagda.Palette) -> dagda.Palette {
 // app rewrites, or a system appearance change, shows on the next frame.
 @(private = "package")
 host_palette :: proc(h: ^Host) -> dagda.Palette {
+	if h != nil && h.paint_memo.active && h.paint_memo.has_palette {
+		return h.paint_memo.palette
+	}
+	p := host_palette_uncached(h)
+	if h != nil && h.paint_memo.active {
+		h.paint_memo.palette, h.paint_memo.has_palette = p, true
+	}
+	return p
+}
+
+// Paint_Memo holds what a draw pass looks up for every element and cannot
+// change during the pass: the palette and chrome colours. paint_memo_begin
+// starts one and paint_memo_end drops it (#506).
+@(private = "package")
+Paint_Memo :: struct {
+	active:      bool,
+	has_palette: bool,
+	has_chrome:  bool,
+	palette:     dagda.Palette,
+	chrome:      Chrome,
+}
+
+@(private = "package")
+paint_memo_begin :: proc(h: ^Host) -> (was_active: bool) {
+	was_active = h.paint_memo.active
+	if !was_active {
+		h.paint_memo = {active = true}
+	}
+	return
+}
+
+@(private = "package")
+paint_memo_end :: proc(h: ^Host, was_active: bool) {
+	if !was_active {
+		h.paint_memo = {}
+	}
+}
+
+@(private = "file")
+host_palette_uncached :: proc(h: ^Host) -> dagda.Palette {
 	base := host_base_palette(h)
 	if h == nil || h.app.palette == nil {
 		return base
@@ -4400,7 +4449,8 @@ host_dispatch_mouse_event :: proc(h: ^Host, ev: ^sdl.Event) -> bool {
 	if !captured {
 		scroll_consumed, scroll_rebuild := scroll_handle_mouse(h, ev)
 		if scroll_rebuild {
-			if !host_rebuild_frame(h) {
+			// A scroll bar drag moves the frame when it can (#506).
+			if !host_scroll_refresh(h) {
 				return false
 			}
 		}
@@ -5025,6 +5075,7 @@ host_destroy_window_resources :: proc(h: ^Host) {
 	delete(h.gradients)
 	delete(h.gradient_stops)
 	delete(h.shadows)
+	delete(h.shadow_index)
 	delete(h.line_extents)
 	delete(h.surface_reports)
 	delete(h.chrome_text_notes)

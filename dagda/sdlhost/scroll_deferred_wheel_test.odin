@@ -23,7 +23,7 @@ deferred_wheel_event :: proc(x, y, dy: f32) -> sdl.Event {
 }
 
 // A run of wheel events that the host defers moves the offset by every
-// event and rebuilds once, when the run ends (#455).
+// event and shows them once, when the run ends (#455).
 @(test)
 test_deferred_wheel_events_rebuild_once :: proc(t: ^testing.T) {
 	a: Deferred_Wheel_App
@@ -58,16 +58,19 @@ test_deferred_wheel_events_rebuild_once :: proc(t: ^testing.T) {
 	testing.expect_value(t, a.builds, builds)
 	testing.expect(t, h.scroll.rebuild_pending)
 
+	// The flush moves the frame once; the builder does not run (#506).
 	testing.expect(t, scroll_flush_deferred_rebuild(&h))
-	testing.expect_value(t, a.builds, builds + 1)
+	testing.expect_value(t, a.builds, builds)
+	testing.expect_value(t, h.scroll.moves, u64(1))
 	testing.expect(t, !h.scroll.rebuild_pending)
 	sc, found := dagda.scroll_container_of(h.frame, 1)
 	testing.expect(t, found)
 	testing.expect_value(t, sc.offset.y, 3 * SCROLL_WHEEL_STEP)
 
-	// Nothing pending: the flush does not rebuild.
+	// Nothing pending: the flush neither moves nor rebuilds.
 	testing.expect(t, scroll_flush_deferred_rebuild(&h))
-	testing.expect_value(t, a.builds, builds + 1)
+	testing.expect_value(t, a.builds, builds)
+	testing.expect_value(t, h.scroll.moves, u64(1))
 }
 
 // A deferred event over one container, then one over another: the second

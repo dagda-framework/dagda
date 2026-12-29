@@ -53,6 +53,29 @@ Explicit-font variants (`layout_canvas_with_font`,
 `layout_measure_canvas_with_font`, `layout_canvas_in_rect_with_font`) are also
 exported for tests and worker threads that own their own `sdlhost.Font`.
 
+### Scrolling without a rebuild
+
+When a `Scroll_Container` scrolls (wheel, trackpad, momentum or a scroll
+bar drag), the host does not call your builder. It moves the container's
+children to the new offset and repaints. The frame it makes is the one a
+rebuild at that offset would make. Scroll positions are rounded to whole
+output pixels, so content moves by whole pixels.
+
+The host rebuilds instead when the frame depends on the offset in a way a
+move cannot reproduce:
+
+- the builder read the container's offset (`scroll_offset_of`,
+  `scroll_visible_rows`, `scroll_overscroll_of` or `scroll_prepare_offset`);
+- the container is a virtual list;
+- the container holds another scroll container or the focused text field;
+- a popover, menu, dropdown, tooltip or transition is showing, the frame has
+  canvas zoom, text paths, inline links or inline images, or a label
+  selection is being dragged.
+
+To check that a move matches a rebuild, set `DAGDA_SCROLL_CHECK=1`. The host
+then rebuilds after every move as well, and prints each element the rebuild
+places elsewhere to stderr, as `dagda: SCROLL_CHECK ...` lines.
+
 ## Right-to-Left (RTL)
 
 `Layout_Direction` (`.Inherit`, `.LTR`, `.RTL`, `.Auto`) controls horizontal

@@ -990,15 +990,41 @@ test_paint_cull_far_outside_is_conservative :: proc(t: ^testing.T) {
 				}
 			}
 			// Elements on the clip are kept, and the fast path does reject
-			// rows far away (except buttons, which always take the full path).
+			// rows far away.
 			testing.expectf(t, near_kept > 0, "%v %q: nothing kept on the clip", cs.kind, cs.text)
-			if cs.kind == .Button {
-				testing.expectf(t, rejected == 0, "buttons take the full path, %d rejected", rejected)
-			} else {
-				testing.expectf(t, rejected > 0, "%v %q: no far row rejected", cs.kind, cs.text)
-			}
+			testing.expectf(t, rejected > 0, "%v %q: no far row rejected", cs.kind, cs.text)
 		}
 	}
+
+	// Shadows no longer turn the shortcut off (#506): the margins grow by
+	// the farthest shadow, a button style's pressed offset and its font.
+	shadows := [?]dagda.Element_Shadow{
+		{id = 1, shadow = {offset = {0, 60}, blur = 40, spread = 6, color = {0, 0, 0, 120}}},
+		{id = 6, shadow = {offset = {0, -30}, blur = 24, color = {0, 0, 0, 120}}},
+	}
+	h.frame.shadows = shadows[:]
+	_, _ = append(&h.button_styles, dagda.Button_Style_Entry{id = 6, style = {pressed_offset = dagda.Point{0, 40}, font_size = 64}})
+	defer delete(h.button_styles)
+	h.table_facts_valid = false
+	for scale in ([?]f32{1, 2}) {
+		c := paint_cull_begin(&h, scale, scale)
+		testing.expect(t, c.enabled, "shadows keep the fast rejection on")
+		for cs in cases {
+			rejected := 0
+			for y := f32(-4000); y <= 4000; y += 7 {
+				box := dagda.Rect{100, y, 200, 30}
+				el := dagda.Resolved_Element{info = {id = cs.id}, kind = cs.kind, text = cs.text, bounds = box}
+				if paint_cull_far_outside(&c, el, box, clip) {
+					rejected += 1
+					paint := damage_element_bounds_px(&h, el, box, scale, scale, clip)
+					testing.expectf(t, paint.w <= 0 || paint.h <= 0,
+						"with shadows: %v %q at y=%v scale %v: culled, but the damage pass paints %v", cs.kind, cs.text, y, scale, paint)
+				}
+			}
+			testing.expectf(t, rejected > 0, "with shadows: %v %q: no far row rejected", cs.kind, cs.text)
+		}
+	}
+	h.frame.shadows = nil
 
 	// A frame with rotations turns the shortcut off.
 	rotations := [?]dagda.Element_Rotation{{id = 99, angle_degrees = 30}}

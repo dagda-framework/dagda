@@ -69,6 +69,22 @@ Scroll_Offset_Entry :: struct {
 	has_last_wheel_ts:       bool,
 	overlay:                 dagda.Scroll_Overlay_State,
 	resolved_gen:            u64,
+	// The builder read this container's offset in build read_gen
+	// (scroll_offset_of and friends), so its content depends on the offset
+	// and a scroll must rebuild rather than move the frame.
+	read_gen:                u64,
+	// The overscroll the frame's children were placed with.
+	applied_over:            dagda.Point,
+}
+
+// Scroll_Child_Place is where a scroll container's child sits in content
+// coordinates, as the builder made it. scroll_move_frame places the child
+// again from it, with the same arithmetic as a rebuild.
+@(private = "package")
+Scroll_Child_Place :: struct {
+	index:   int, // in h.frame.elements
+	id:      dagda.Object_Id,
+	content: dagda.Rect,
 }
 
 @(private = "package")
@@ -91,6 +107,15 @@ Scroll_State :: struct {
 	// event loop runs out of wheel events (scroll_flush_deferred_rebuild).
 	rebuild_pending:      bool,
 	rebuild_pending_id:   dagda.Object_Id,
+	// The current build, for Scroll_Offset_Entry.read_gen.
+	build_gen:            u64,
+	// Children of every resolved container, in content coordinates;
+	// child_ranges[i] is resolved[i]'s run in child_places.
+	child_places:         [dynamic]Scroll_Child_Place,
+	child_ranges:         [dynamic][2]int,
+	// The frame was moved without a rebuild since the last one (counted for
+	// tests and the check mode).
+	moves:                u64,
 }
 
 @(private = "package")
@@ -101,6 +126,8 @@ scroll_destroy :: proc(s: ^Scroll_State) {
 	delete(s.entries)
 	delete(s.resolved)
 	delete(s.child_id_set)
+	delete(s.child_places)
+	delete(s.child_ranges)
 	s^ = {}
 }
 
@@ -158,7 +185,19 @@ scroll_offset_of :: proc(id: dagda.Object_Id) -> (dagda.Point, bool) {
 	if h == nil {
 		return {}, false
 	}
+	scroll_note_builder_read(h, id)
 	return scroll_get_raw_offset(&h.scroll, id)
+}
+
+// scroll_note_builder_read records that the builder running now read
+// container id's offset, so its content depends on it.
+@(private = "package")
+scroll_note_builder_read :: proc(h: ^Host, id: dagda.Object_Id) {
+	if !dispatch_in_builder {
+		return
+	}
+	e := scroll_ensure_entry(&h.scroll, id)
+	e.read_gen = h.scroll.build_gen
 }
 
 // scroll_overscroll_of returns the current visual rubber-band overscroll
@@ -171,6 +210,7 @@ scroll_overscroll_of :: proc(id: dagda.Object_Id) -> dagda.Point {
 	if h == nil {
 		return {}
 	}
+	scroll_note_builder_read(h, id)
 	if e := scroll_find_entry(&h.scroll, id); e != nil {
 		return {f32(e.physics.x.overscroll), f32(e.physics.y.overscroll)}
 	}
@@ -202,6 +242,7 @@ scroll_prepare_offset :: proc(container_id: dagda.Object_Id, offset: dagda.Point
 		return false
 	}
 	scroll_set_raw_offset(&h.scroll, container_id, offset)
+	scroll_note_builder_read(h, container_id)
 	if e := scroll_find_entry(&h.scroll, container_id); e != nil {
 		dagda.scroll_physics_cancel(&e.physics)
 	}
@@ -457,7 +498,7 @@ scroll_tick :: proc(h: ^Host, dt_ms: f32) -> (changed: bool, rebuild_ok: bool) {
 	}
 
 	if need_rebuild {
-		if !host_rebuild_frame(h) {
+		if !host_scroll_refresh(h) {
 			return false, false
 		}
 		h.needs_redraw = true
@@ -563,6 +604,8 @@ rect_intersect_f32 :: proc(a, b: dagda.Rect) -> dagda.Rect {
 @(private = "package")
 host_resolve_scroll_containers :: proc(h: ^Host) -> bool {
 	clear(&h.scroll.resolved)
+	clear(&h.scroll.child_places)
+	clear(&h.scroll.child_ranges)
 	h.frame.scroll_containers = nil
 	h.scroll.resolve_gen += 1
 	if len(h.app.scroll_containers) == 0 {
@@ -586,6 +629,8 @@ host_resolve_scroll_containers :: proc(h: ^Host) -> bool {
 		}
 	}
 
+	rsx, rsy := host_render_scale(h)
+	render_scale := [2]f32{rsx, rsy}
 	outer: for sc in h.app.scroll_containers {
 		for seen in h.scroll.resolved {
 			if seen.id == sc.id {
@@ -742,6 +787,13 @@ host_resolve_scroll_containers :: proc(h: ^Host) -> bool {
 			h.frame.scroll_containers = nil
 			return false
 		}
+		places_start := len(h.scroll.child_places)
+		over: dagda.Point
+		if e_sc := scroll_find_entry(&h.scroll, sc.id); e_sc != nil {
+			over = {f32(e_sc.physics.x.overscroll), f32(e_sc.physics.y.overscroll)}
+			e_sc.applied_over = over
+		}
+		clip_base := (vp_win_base)
 
 		// Transform every child element from content coordinates to canvas &
 		// window coordinates and attach the container's clip rectangle.
@@ -759,7 +811,7 @@ host_resolve_scroll_containers :: proc(h: ^Host) -> bool {
 					h.scroll.child_id_set[cid] = {}
 				}
 			}
-			for &el in h.frame.elements {
+			for &el, el_index in h.frame.elements {
 				if el.window_overlay {
 					continue
 				}
@@ -777,28 +829,13 @@ host_resolve_scroll_containers :: proc(h: ^Host) -> bool {
 				if !is_child {
 					continue
 				}
-				over_x, over_y: f32 = 0, 0
-				if e_sc := scroll_find_entry(&h.scroll, sc.id); e_sc != nil {
-					over_x = f32(e_sc.physics.x.overscroll)
-					over_y = f32(e_sc.physics.y.overscroll)
-				}
 				cb := el.canvas_bounds
-				shifted := dagda.Rect{
-					x      = vp_canvas.x + cb.x - (clamped.x + over_x),
-					y      = vp_canvas.y + cb.y - (clamped.y + over_y),
-					width  = cb.width,
-					height = cb.height,
-				}
-				el.canvas_bounds = shifted
-				if h.frame.has_canvas {
-					t := el.zoomed && h.frame.has_zoom ? h.frame.zoom_transform : h.frame.transform
-					el.bounds = dagda.canvas_rect_to_window(t, shifted)
-				} else {
-					el.bounds = shifted
-				}
+				append(&h.scroll.child_places, Scroll_Child_Place{index = el_index, id = el.info.id, content = cb})
+				scroll_place_child(h, &el, cb, vp_canvas, clamped, over, render_scale)
 				el.has_clip = true
-				el.clip_window = (el.zoomed && h.frame.has_zoom) ? vp_win_zoom : vp_win_base
+				el.clip_window = (el.zoomed && h.frame.has_zoom) ? vp_win_zoom : clip_base
 				el.scroll_container_id = sc.id
+				shifted := el.canvas_bounds
 
 				// Fallback visible row IDs for virtual lists that omit row_id_of/has_row_ids.
 				if !has_vis_ids && sc.virtual_list.row_count > 0 {
@@ -823,6 +860,7 @@ host_resolve_scroll_containers :: proc(h: ^Host) -> bool {
 				}
 			}
 		}
+		append(&h.scroll.child_ranges, [2]int{places_start, len(h.scroll.child_places)})
 		if !has_vis_ids && found_vis_child {
 			res := &h.scroll.resolved[len(h.scroll.resolved) - 1]
 			res.first_visible_row_id = vis_child_first
@@ -844,6 +882,50 @@ host_resolve_scroll_containers :: proc(h: ^Host) -> bool {
 		}
 	}
 	return true
+}
+
+// scroll_place_child places a scroll container's child from its content
+// rect: inside viewport vp_canvas, scrolled by offset plus overscroll over.
+// A rebuild and scroll_move_frame both place children with it, so a moved
+// frame matches a rebuilt one exactly.
+//
+// The scroll is rounded to whole output pixels (render_scale is output
+// pixels per window point): content moves by whole pixels, so its edges and
+// text stay where the pixel grid puts them, and the shape, shadow and
+// gradient rasters cached for a child's sub-pixel position are reused
+// instead of drawn again on every frame of a trackpad scroll (#506).
+@(private = "package")
+scroll_place_child :: proc(h: ^Host, el: ^dagda.Resolved_Element, content: dagda.Rect, vp_canvas: dagda.Rect, offset, over: dagda.Point, render_scale: [2]f32) {
+	shift := scroll_snap_shift(h, el.zoomed, {offset.x + over.x, offset.y + over.y}, render_scale)
+	shifted := dagda.Rect{
+		x      = vp_canvas.x + content.x - shift.x,
+		y      = vp_canvas.y + content.y - shift.y,
+		width  = content.width,
+		height = content.height,
+	}
+	el.canvas_bounds = shifted
+	if h.frame.has_canvas {
+		t := el.zoomed && h.frame.has_zoom ? h.frame.zoom_transform : h.frame.transform
+		el.bounds = dagda.canvas_rect_to_window(t, shifted)
+	} else {
+		el.bounds = shifted
+	}
+}
+
+// scroll_snap_shift rounds a scroll shift in canvas units to whole output
+// pixels: render_scale times the canvas transform's scale. Zoomed elements
+// keep the exact shift.
+@(private = "package")
+scroll_snap_shift :: proc(h: ^Host, zoomed: bool, shift: dagda.Point, render_scale: [2]f32) -> dagda.Point {
+	if zoomed && h.frame.has_zoom {
+		return shift
+	}
+	k := h.frame.has_canvas ? h.frame.transform.scale : 1
+	kx, ky := k * render_scale.x, k * render_scale.y
+	if !(kx > 0) || !(ky > 0) || math.is_inf(kx) || math.is_inf(ky) {
+		return shift
+	}
+	return {math.round(shift.x * kx) / kx, math.round(shift.y * ky) / ky}
 }
 
 // scroll_vbar_rects computes the vertical scrollbar track and thumb rectangles
@@ -1243,7 +1325,7 @@ scroll_wheel_rebuild :: proc(h: ^Host, id: dagda.Object_Id, defer_rebuild: bool)
 		h.needs_redraw = true
 		return true
 	}
-	return host_rebuild_frame(h)
+	return host_scroll_refresh(h)
 }
 
 // scroll_flush_deferred_rebuild runs the rebuild that deferred wheel events
@@ -1256,7 +1338,7 @@ scroll_flush_deferred_rebuild :: proc(h: ^Host) -> bool {
 		return true
 	}
 	h.scroll.rebuild_pending = false
-	return host_rebuild_frame(h)
+	return host_scroll_refresh(h)
 }
 
 @(private = "file")

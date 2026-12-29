@@ -162,6 +162,18 @@ chrome_for_appearance :: proc(h: ^Host) -> Chrome {
 // as before.
 @(private = "package")
 host_chrome :: proc(h: ^Host) -> Chrome {
+	if h != nil && h.paint_memo.active && h.paint_memo.has_chrome {
+		return h.paint_memo.chrome
+	}
+	c := host_chrome_uncached(h)
+	if h != nil && h.paint_memo.active {
+		h.paint_memo.chrome, h.paint_memo.has_chrome = c, true
+	}
+	return c
+}
+
+@(private = "file")
+host_chrome_uncached :: proc(h: ^Host) -> Chrome {
 	c := chrome_for_appearance(h)
 	if h != nil && h.app.follow_desktop_palette {
 		if palette, has := h.appearance.current.desktop_palette.?; has {
