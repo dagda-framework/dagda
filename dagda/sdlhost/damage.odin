@@ -992,7 +992,7 @@ damage_element_bounds_px :: proc(
 		aabb := dagda.rotated_aabb({box.x, box.y, box.w, box.h}, angle)
 		paint = damage_union_rect(paint, damage_frect_to_px({aabb.x, aabb.y, aabb.width, aabb.height}, 2))
 	}
-	if sh, ok := dagda.shadow_of(h.frame, el.info.id); ok {
+	if sh, ok := host_shadow_of(h, el.info.id); ok {
 		x0, y0, x1, y1, valid := dagda.shadow_extent({box.x, box.y, box.w, box.h}, angle, sh, scale * scale_x, scale * scale_y)
 		if valid {
 			paint = damage_union_rect(paint, {i32(x0) - 2, i32(y0) - 2, i32(x1 - x0) + 4, i32(y1 - y0) + 4})
@@ -1156,7 +1156,7 @@ damage_hash_element :: proc(
 
 	// Rotation, shadow, gradient.
 	dh_f32(&hv, dagda.rotation_of(h.frame, el.info.id))
-	if sh, ok := dagda.shadow_of(h.frame, el.info.id); ok {
+	if sh, ok := host_shadow_of(h, el.info.id); ok {
 		dh_bool(&hv, true)
 		dh_shadow(&hv, sh)
 	} else {
@@ -2569,6 +2569,8 @@ damage_verify_frame :: proc(
 damage_draw_frame :: proc(h: ^Host) {
 	r := h.renderer
 	d := &h.damage
+	memo := paint_memo_begin(h)
+	defer paint_memo_end(h, memo)
 
 	// Frame-scoped glyph atlas lifetime: spans ALL dirty rects in this frame so
 	// a later tile/rect repaint cannot evict or recycle a page still referenced

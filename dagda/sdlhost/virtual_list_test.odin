@@ -288,7 +288,8 @@ test_vlist_lazy_measure_bottom_pin_prepend_and_jump :: proc(t: ^testing.T) {
 	testing.expect(t, ok_ctr)
 	el_mid := el_ctr.canvas_bounds.y + el_ctr.canvas_bounds.height * 0.5
 	vp_mid := VLIST_TEST_VP.y + VLIST_TEST_VP.height * 0.5
-	testing.expect(t, math.abs(el_mid - vp_mid) < 0.5)
+	// Within half a pixel: rows sit on whole output pixels (#506).
+	testing.expect(t, math.abs(el_mid - vp_mid) <= 0.5)
 
 	// Bottom alignment
 	rep_bot, app_bot := vlist_test_driver_call(t, &h, `{"op":"scroll-into-view","id":10400,"align":"bottom"}`)

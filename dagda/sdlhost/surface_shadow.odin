@@ -205,6 +205,7 @@ button_shadow_batch_scan :: proc(h: ^Host, el: dagda.Resolved_Element, sx, sy: f
 // with the surface reports. Both frames share the host array.
 @(private = "package")
 host_refresh_button_shadows :: proc(h: ^Host) {
+	h.shadow_gen += 1
 	// Drop the button shadows from the last refresh; the canvas shadows
 	// host_resolve_shadows collected stay at the front.
 	had_buttons := len(h.shadows) > h.canvas_shadow_count
