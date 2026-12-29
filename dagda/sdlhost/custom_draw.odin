@@ -108,7 +108,7 @@ custom_rebuild :: proc(h: ^Host) -> bool {
 	sx, sy := host_render_scale(h)
 	for drawing, i in h.app.custom_drawings {
 		layer := &h.custom_layers[i]
-		el, found := dagda.find(h.frame, drawing.id)
+		el, found := host_find_element(h, drawing.id)
 		if !found || el.kind != .Custom || drawing.paint == nil || !(el.bounds.width > 0 && el.bounds.height > 0) {
 			custom_discard(h, layer)
 			continue

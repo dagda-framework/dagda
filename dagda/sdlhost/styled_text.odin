@@ -75,7 +75,7 @@ host_resolve_styled_texts :: proc(h: ^Host) -> bool {
 				continue family_outer
 			}
 		}
-		el, found := dagda.find(h.frame, entry.id)
+		el, found := host_find_element(h, entry.id)
 		if !found || el.kind != .Label || el.window_overlay {
 			continue
 		}
@@ -93,7 +93,7 @@ host_resolve_styled_texts :: proc(h: ^Host) -> bool {
 		if typing_style_of(h.text_edit.typing_styles[:], entry.id) != nil {
 			continue
 		}
-		el, found := dagda.find(h.frame, entry.id)
+		el, found := host_find_element(h, entry.id)
 		if !found || el.kind != .Label || el.window_overlay {
 			continue
 		}
@@ -133,7 +133,7 @@ host_resolve_styled_texts :: proc(h: ^Host) -> bool {
 		if !dagda.paragraph_indent_valid(e) {
 			continue
 		}
-		el, found := dagda.find(h.frame, e.id)
+		el, found := host_find_element(h, e.id)
 		if !found || el.kind != .Label || el.window_overlay || e.paragraph >= text_edit_line_count(el.text) {
 			continue
 		}
@@ -153,7 +153,7 @@ host_resolve_styled_texts :: proc(h: ^Host) -> bool {
 		if !dagda.paragraph_spacing_valid(e) {
 			continue
 		}
-		el, found := dagda.find(h.frame, e.id)
+		el, found := host_find_element(h, e.id)
 		if !found || el.kind != .Label || el.window_overlay || e.paragraph >= text_edit_line_count(el.text) {
 			continue
 		}
@@ -183,7 +183,7 @@ host_resolve_styled_texts :: proc(h: ^Host) -> bool {
 		if !dagda.tab_stop_valid(e) {
 			continue
 		}
-		el, found := dagda.find(h.frame, e.id)
+		el, found := host_find_element(h, e.id)
 		if !found || el.kind != .Label || el.window_overlay || e.paragraph >= text_edit_line_count(el.text) {
 			continue
 		}
@@ -245,7 +245,7 @@ host_resolve_styled_texts :: proc(h: ^Host) -> bool {
 		if entry.id in seen_pending {
 			continue outer
 		}
-		el, found := dagda.find(h.frame, entry.id)
+		el, found := host_find_element(h, entry.id)
 		if !found || el.kind != .Label || el.window_overlay {
 			continue
 		}
@@ -348,7 +348,7 @@ host_resolve_styled_texts :: proc(h: ^Host) -> bool {
 		if id in seen_pending {
 			continue
 		}
-		el, found := dagda.find(h.frame, id)
+		el, found := host_find_element(h, id)
 		if !found || el.kind != .Label || el.window_overlay {
 			continue
 		}
