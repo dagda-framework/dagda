@@ -281,8 +281,8 @@ snap :: proc(v, lo, hi, step: f32) -> f32 {
 //     arrows on their axis (and Home/End) move focus between members, and
 //     Tab back in returns to the member last focused, else the initial one
 //     (the first item, the selected tab or row);
-//   - a dialog is a Modal scope: focus moves to its default button when it
-//     opens, Tab stays inside, presses outside are inert, and focus returns
+//   - a dialog is a Modal scope: focus moves to its default button (or the
+//     member dialog_member named initial) when it opens, Tab stays inside, presses outside are inert, and focus returns
 //     to the opener when it closes. A scope or focusable control built
 //     between dialog_begin and dialog_end is a member, so a toolbar in a
 //     dialog is a nested Toolbar inside the trap.
@@ -390,6 +390,59 @@ scope_add :: proc(ui: ^Ui, scope: Scope_Ref, member: dagda.Object_Id, initial :=
 		if enclosing, ok := innermost_open(ui); ok {
 			scope_log(ui, enclosing.index, member, false)
 		}
+	}
+}
+
+// scope_has_initial reports whether a member of scope was declared initial.
+@(private = "package")
+scope_has_initial :: proc(ui: ^Ui, scope: Scope_Ref) -> bool {
+	if !scope_valid(ui, scope) {
+		return false
+	}
+	for e in ui.scope_log[:ui.n_scope_log] {
+		if e.scope == scope.index && e.initial {
+			return true
+		}
+	}
+	return false
+}
+
+// scope_lists reports whether member is already listed in scope.
+@(private = "package")
+scope_lists :: proc(ui: ^Ui, scope: Scope_Ref, member: dagda.Object_Id) -> bool {
+	for e in ui.scope_log[:ui.n_scope_log] {
+		if e.scope == scope.index && e.id == member {
+			return true
+		}
+	}
+	return false
+}
+
+// scope_set_initial makes member scope's only initial member: it clears any
+// earlier initial (a dialog's default button) and marks member's entry,
+// adding member if it is not listed yet.
+@(private = "package")
+scope_set_initial :: proc(ui: ^Ui, scope: Scope_Ref, member: dagda.Object_Id) {
+	if !scope_valid(ui, scope) {
+		return
+	}
+	if !scope_lists(ui, scope, member) && ui.n_scope_log >= len(ui.scope_log) {
+		full(ui) // change nothing: the default button stays initial
+		return
+	}
+	found := false
+	for &e in ui.scope_log[:ui.n_scope_log] {
+		if e.scope != scope.index {
+			continue
+		}
+		e.initial = false
+		if e.id == member && !found {
+			e.initial = true
+			found = true
+		}
+	}
+	if !found {
+		scope_log(ui, scope.index, member, true)
 	}
 }
 

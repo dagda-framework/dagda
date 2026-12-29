@@ -70,8 +70,11 @@ sdlhost.run({..., focus_scopes = app.scopes[:], on_focus_change = on_focus_chang
 - **IME and menus:** an IME composition still owns its keys, and open menus
   and popups still come first.
 - **Escape in a field:** a focused field keeps Escape (it cancels a
-  composition). Escape reaches `App.on_key`, which the example uses to close
-  its dialog, only when a button has focus.
+  composition), unless it is inside the open modal. There, with no
+  composition or text drag in progress, Escape reaches `App.on_key` as it
+  does from a focused button, and so does unmodified Return in a
+  single-line field (#519). `controls.key` turns them into the dialog's
+  cancel and default buttons' events.
 
 ## Modals
 

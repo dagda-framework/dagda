@@ -582,8 +582,10 @@ App :: struct {
 	// and a focused editable field's Space, Home, End, four arrows (single-line
 	// or multiline) and Delete never reach this callback, nor its word and
 	// text start/end chords (Ctrl+Left/Right/Home/End on Linux and Windows;
-	// Option+Left/Right and Command+Home/End/Up/Down on macOS). Mods and repeat
-	// describe this event. Return true to rebuild once for this event.
+	// Option+Left/Right and Command+Home/End/Up/Down on macOS). A field inside
+	// the open modal passes on unmodified Escape, and Enter in a single-line
+	// field, as a focused button does (#519). Mods and repeat describe this
+	// event. Return true to rebuild once for this event.
 	on_key: proc(user_data: rawptr, key: Key, mods: Key_Mods, repeat: bool) -> bool,
 	// Redo on the host thread outside a focused editable field. Primary+Shift+Z
 	// on all hosts, also Ctrl+Y on Windows. Return true to request a rebuild.
@@ -3933,35 +3935,44 @@ host_dispatch_key_event :: proc(h: ^Host, ev: ^sdl.Event) -> (needs_rebuild: boo
 		}
 	}
 
-	h.text_edit.logical_arrows = h.app.text_caret_movement == .Logical
-	tres := text_edit_handle_event(
-		&h.text_edit,
-		h.ime_window,
-		&h.font,
-		h.frame,
-		h.app.text_edit,
-		h.app.user_data,
-		ev,
-		h.app.editable_text_targets,
-		h.clipboard,
-		h.app.multiline_text_targets,
-		h.app.on_text_redo,
-		h.app.tab_text_targets,
-		h.app.on_text_before_commit,
-	)
-	if tres.needs_redraw {
-		h.needs_redraw = true
-	}
-	if tres.needs_rebuild {
-		needs_rebuild = true
-	}
-	if tres.has_pending_edit {
-		has_pending_edit = true
-		pending_edit = tres.pending_edit
-		spell_note_typed(h)
-	}
-	if tres.consumed {
-		return
+	// Escape, and Return in a single-line field, inside the active modal
+	// (#519): the field has no use for them, so they skip text editing and
+	// reach the late keymap and App.on_key, as from a focused button there;
+	// controls.key turns them into the dialog's cancel and default events.
+	// A composition, a text drag and scoped bindings (a combobox's Escape)
+	// were handled above and keep them.
+	modal_field_key := host_modal_field_key(h, ev)
+	if !modal_field_key {
+		h.text_edit.logical_arrows = h.app.text_caret_movement == .Logical
+		tres := text_edit_handle_event(
+			&h.text_edit,
+			h.ime_window,
+			&h.font,
+			h.frame,
+			h.app.text_edit,
+			h.app.user_data,
+			ev,
+			h.app.editable_text_targets,
+			h.clipboard,
+			h.app.multiline_text_targets,
+			h.app.on_text_redo,
+			h.app.tab_text_targets,
+			h.app.on_text_before_commit,
+		)
+		if tres.needs_redraw {
+			h.needs_redraw = true
+		}
+		if tres.needs_rebuild {
+			needs_rebuild = true
+		}
+		if tres.has_pending_edit {
+			has_pending_edit = true
+			pending_edit = tres.pending_edit
+			spell_note_typed(h)
+		}
+		if tres.consumed {
+			return
+		}
 	}
 	if consumed, redraw := label_sel_handle_key_event(h, ev); consumed {
 		if redraw {
@@ -4033,7 +4044,7 @@ host_dispatch_key_event :: proc(h: ^Host, ev: ^sdl.Event) -> (needs_rebuild: boo
 		if ev.key.key == sdl.K_SPACE && (h.focus.has_space_pending || h.text_edit.focused) {
 			return
 		}
-		if (ev.key.key == sdl.K_RETURN || ev.key.key == sdl.K_KP_ENTER) && (h.focus.has_focus || h.text_edit.focused) {
+		if (ev.key.key == sdl.K_RETURN || ev.key.key == sdl.K_KP_ENTER) && (h.focus.has_focus || h.text_edit.focused) && !modal_field_key {
 			el, ok := dagda.find(h.frame, h.focus.focused_id)
 			if h.text_edit.focused || !ok || el.focus != .Composite { return }
 		}

@@ -139,7 +139,9 @@ a focused slide's path is *slide → outline scope*, so `"context":
    never on key repeat.
 3. The focused text field's editing keys, including arrows, Home/End,
    Backspace and Escape. A field keeps these, so `"up"` in the outline never
-   fires inside the notes field.
+   fires inside the notes field. A field inside the open modal passes on
+   unmodified Escape, and Return in a single-line field, to steps 5 and 6,
+   as a focused button there does (#519).
 4. Tab, toolbar arrows (#179), undo/redo/paste, and Enter/Space on a focused
    button.
 5. **App and user bindings.** Holding a single-key binding repeats it; a

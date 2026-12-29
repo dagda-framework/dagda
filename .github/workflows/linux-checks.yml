@@ -621,6 +621,16 @@ jobs:
           SDL_VIDEODRIVER=dummy DAGDA_DAMAGE_CHECK=1 python3 examples/kit/tests/e2e_kit.py
           SDL_VIDEODRIVER=offscreen DAGDA_DAMAGE_CHECK=1 python3 examples/kit/tests/e2e_kit.py --no-build
 
+      - name: A dialog made of fields opens in a field and closes on Escape (#518, #519)
+        env:
+          SDL_AUDIODRIVER: dummy
+          NO_AT_BRIDGE: "1"
+        run: |
+          ./scripts/odin.sh check examples/dialog-form -collection:dagda=. -target:darwin_arm64
+          ./scripts/odin.sh check examples/dialog-form -collection:dagda=. -target:windows_amd64
+          SDL_VIDEODRIVER=dummy python3 examples/dialog-form/tests/e2e_dialog_form.py
+          SDL_VIDEODRIVER=offscreen python3 examples/dialog-form/tests/e2e_dialog_form.py --no-build
+
       - name: An ordinary window from stock controls in the default theme (settings form)
         env:
           SDL_AUDIODRIVER: dummy

@@ -560,6 +560,39 @@ host_restore_opener :: proc(h: ^Host, o: Focus_Opener) -> bool {
 	return host_set_keyboard_focus(h, o.id)
 }
 
+// host_modal_field_key reports a key a focused field inside the active modal
+// passes on to the app (#519): unmodified Escape, and unmodified Return or
+// keypad Enter in a single-line field, not repeated, with no composition or
+// text drag in progress. A field outside every modal, or in a non-modal
+// dialog, keeps them.
+@(private = "package")
+host_modal_field_key :: proc(h: ^Host, ev: ^sdl.Event) -> bool {
+	if ev.type != .KEY_DOWN || ev.key.repeat || !h.text_edit.focused || h.text_edit.dragging {
+		return false
+	}
+	if dagda.is_composing(&h.text_edit.session) {
+		return false
+	}
+	if (ev.key.mod & (sdl.KMOD_SHIFT | sdl.KMOD_CTRL | sdl.KMOD_ALT | sdl.KMOD_GUI)) != {} {
+		return false
+	}
+	id := h.text_edit.active_id
+	switch ev.key.key {
+	case sdl.K_ESCAPE:
+	case sdl.K_RETURN, sdl.K_KP_ENTER:
+		if text_edit_is_multiline(h.app.text_edit, h.app.editable_text_targets, h.app.multiline_text_targets, id) {
+			return false
+		}
+	case:
+		return false
+	}
+	if !text_edit_is_target(h.app.text_edit, h.app.editable_text_targets, id) {
+		return false
+	}
+	modal, has_modal := dagda.focus_active_modal(h.frame)
+	return has_modal && dagda.focus_scope_contains(h.frame, modal, id)
+}
+
 // host_focus_into_modal moves focus to the active modal's initial element,
 // else its first Tab stop; with neither it clears focus.
 @(private = "file")

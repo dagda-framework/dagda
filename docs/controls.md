@@ -128,7 +128,7 @@ tables, or point `App.button_styles` and the others at the `Ui`'s. Route
 | Switch | `toggle_switch(ui, info, rect, text, on)` | `.Toggled` | Space, Enter |
 | Slider | `slider(ui, info, rect, value, lo, hi, step, format)` | `.Value_Changed` with `value` | arrows step, Page Up/Down a tenth, Home/End |
 | Split pane | `split(ui, info, rect, ratio, vertical, min_ratio)`, which returns both panes | `.Value_Changed` with the ratio | Left/Right (Up/Down when vertical) |
-| Dialog | `dialog_begin`, `dialog_button(..., is_default, is_cancel)`, `dialog_member`, `dialog_end` | `.Pressed`; `.Dismissed` from Escape or the cancel button | Tab stays inside; Escape |
+| Dialog | `dialog_begin`, `dialog_button(..., is_default, is_cancel)`, `dialog_member(..., initial)`, `dialog_end` | `.Pressed`; `.Dismissed` from Escape or the cancel button | Tab stays inside; Escape, also from a field; Return in a single-line field presses the default button |
 | Text input | `text_input(ui, info, rect, caption, value, placeholder, error)` | your `text_edit.on_commit` | the host's text editing |
 | Field | `field(ui, info, rect, value, placeholder, name, invalid)`: a text input without the caption, at the rect's height | your `text_edit.on_commit` | the host's text editing |
 | Label, panel | `label(ui, info, rect, text, style)`, `panel(ui, id, rect)` | none | none |
@@ -337,15 +337,17 @@ ones the last build declared:
   still reach `on_key`, so Right and Left open and close a focused outline
   row.
 - **Modal scope:** a dialog declares one. When it opens, focus moves to its
-  default button, Tab stays inside it, and presses outside it are inert.
+  default button, or to the member `dialog_member` names `initial` (see
+  [A dialog that opens in a field](#a-dialog-that-opens-in-a-field)). Tab
+  stays inside it, and presses outside it are inert.
   When it closes, focus returns to the element that opened it. Everything
   focusable built between `dialog_begin` and `dialog_end` is inside it: a
   button, checkbox, slider or field is a member, and a toolbar, tab strip
   or list is a child scope, still one Tab stop inside the trap. Members
   keep their declaration order, even when the dialog's buttons come before
-  and after a toolbar. Escape reaches `on_key` from a focused button and
-  dismisses through `controls.key`. A focused field keeps Escape, so Tab to
-  a button first.
+  and after a toolbar. Escape reaches `on_key` from a focused button or
+  field and dismisses through `controls.key`, and so does Return from a
+  single-line field, which presses the default button (#519).
 
 **Selection follows focus** in tab strips and lists. When an arrow moves
 focus to an unselected tab or row, `controls.focus_changed` (from
@@ -359,6 +361,39 @@ before.
 Keep sliders and split dividers out of toolbars: their arrows would move
 focus instead of the value. A scope's ID is `part_id(control, 1)` for a
 toolbar, tab strip or list, and the dialog's own ID for a dialog.
+
+### A dialog that opens in a field
+
+A dialog that asks for text should open with the caret in its first field
+(#518). Name the field with `dialog_member(..., initial = true)`, before or
+after building it and the buttons:
+
+```odin
+d := controls.dialog_begin(ui, {DIALOG, "form.dialog"}, "Rename file", {420, 262})
+controls.text_input(ui, {NAME, "form.name"}, {d.body.x, d.body.y, d.body.width, fh}, "Name", name)
+controls.dialog_member(ui, &d, NAME, initial = true)
+controls.dialog_button(ui, &d, {RENAME, "form.rename"}, "Rename", is_default = true)
+controls.dialog_button(ui, &d, {CANCEL, "form.cancel"}, "Cancel", is_cancel = true)
+controls.dialog_end(ui, &d)
+```
+
+While a field inside a modal dialog has focus (#519):
+
+- **Escape** reaches `on_key`, and `controls.key` turns it into the cancel
+  button's `.Dismissed`, the event a click on Cancel or a driver `invoke`
+  gives. A dialog with no cancel button ignores it.
+- **Return** (or keypad Enter) in a single-line field reaches `on_key` too,
+  and `controls.key` turns it into the default button's `.Pressed`. A
+  multiline field keeps Return for line breaks.
+- **What comes first:** an IME composition (Escape cancels it, and goes no
+  further), a text drag, open menus and popups, and a `key_contexts` binding
+  on the field, such as a combobox's: Escape with its list open closes the
+  list, and the next Escape dismisses the dialog. Modified keys
+  (Shift+Return) stay with the field.
+
+A field in a non-modal dialog, or outside any dialog, keeps both keys.
+[examples/dialog-form](../examples/dialog-form/main.odin) is a dialog made of
+a field and a combobox, and its test drives each case.
 
 ## Capturing the gallery
 
@@ -387,7 +422,5 @@ gallery from a separate process through the `dagda` CLI and the driver's
 
 ## Known gaps
 
-- **Escape in a dialog field:** a focused field keeps Escape (#179), so it
-  does not dismiss the dialog until focus is on a button.
 - **Toolbar text width:** toolbar item widths are estimated from character
   count, not measured.

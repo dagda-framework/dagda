@@ -4,6 +4,30 @@ Changes between releases that can stop an existing app from compiling or
 change what it receives. Each section says what changed, how to fix your
 code and how to check the fix.
 
+## v0.31.0: Escape and Return from a field in a modal dialog
+
+- **What changed:** while a text field inside an open modal (a `Modal`
+  focus scope, which `controls.dialog_begin` declares by default) has
+  focus, unmodified Escape, and unmodified Return or keypad Enter in a
+  single-line field, are no longer swallowed by the field (#519). With no
+  IME composition, text drag or `key_contexts` binding on the field taking
+  them first, they go on to your key bindings and `App.on_key`, as they do
+  from a focused button in the dialog. `controls.key` turns them into the
+  dialog's cancel (`.Dismissed`) and default (`.Pressed`) events, so a
+  controls dialog now closes on Escape, and submits on Return, from its
+  fields. Multiline fields keep Return; fields outside a modal keep both.
+- **Fix:** nothing, if your dialog's `on_key` calls `controls.key` and
+  handles its events. If you bound `escape` or `enter` to the dialog's
+  fields with `key_contexts` to get this, you can drop those bindings; they
+  still win if you keep them. If your `on_key` acts on `.Escape` or
+  `.Enter` and must not while a dialog field has focus, check
+  `sdlhost.current_focused_button().focused` there. To open a dialog with
+  the caret in a field, use the new `controls.dialog_member(ui, &d, id,
+  initial = true)` (#518).
+- **Check:** open the dialog, click into a field, press Escape: the
+  dialog closes as if Cancel were clicked. Type a composition with an IME
+  and press Escape: only the composition is cancelled.
+
 ## v0.30.0: driver replies no longer wait for a frame
 
 - **What changed:** with vsync on, the host holds back a present that

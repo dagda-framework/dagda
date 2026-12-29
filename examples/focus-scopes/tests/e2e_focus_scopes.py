@@ -14,7 +14,7 @@ and clicks (--control-stdin) and read back through the driver's focus op
             closes it and focus returns to Export.
   ime       With a preedit in the dialog's field, presses on empty canvas and
             on the dialog's heading keep the field and the preedit; Escape
-            in the field ends the composition (the field keeps Escape); from
+            in the field ends the composition and nothing else; from
             OK, Escape closes the dialog and focus returns to Export.
   status    App.on_focus_change kept the status line's path in step.
 
@@ -241,8 +241,8 @@ def run(app, passed):
     app.click_role("dialog.heading")  # a passive label inside it
     assert app.composing((True, True, 51)) == (True, True, 51), app.composing()
     expect_path(app, ["dialog.name", "dialog.export"], modal=50)
-    # The field owns Escape: it ends the composition and keeps focus (routing
-    # Escape from a field to its dialog is key-context work, #178).
+    # The composition owns Escape: it ends and the field keeps focus. With
+    # nothing composing, Escape in a modal's field would reach on_key (#519).
     app.key("escape")
     assert app.composing((False, True, 51)) == (False, True, 51), app.composing()
     assert app.status()["dialog"] == "1", app.status()
