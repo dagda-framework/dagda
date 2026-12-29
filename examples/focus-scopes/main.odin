@@ -5,8 +5,8 @@
 // and Right move inside it, Home and End go to its ends, Space or Enter
 // toggles), and an Export button. Export opens a modal dialog with a name
 // field and OK and Cancel: Tab stays inside it, presses outside it do
-// nothing, and closing it (OK, Cancel, or Escape from a button; a focused
-// field keeps Escape for itself) returns focus to Export.
+// nothing, and closing it (OK, Cancel, or Escape; Escape in the field first
+// ends an IME composition) returns focus to Export.
 //
 // The status line shows the formatting, the last export, and the focused
 // path innermost first, as App.on_focus_change sees it. Drivers read the same

@@ -119,6 +119,70 @@ test_dialog_modal_and_non_modal :: proc(t: ^testing.T) {
 	testing.expect(t, !ds.open)
 }
 
+// dialog_member(initial = true) moves a dialog's initial focus from its
+// default button to a field (#518), whether it is called before or after the
+// buttons, without listing the field twice; Return still finds the default.
+@(test)
+test_dialog_initial_focus_in_field :: proc(t: ^testing.T) {
+	ui: Ui
+	testing.expect(t, ui_init(&ui, .Light))
+	defer ui_destroy(&ui)
+
+	count :: proc(members: []dagda.Object_Id, id: dagda.Object_Id) -> int {
+		n := 0
+		for m in members {
+			if m == id { n += 1 }
+		}
+		return n
+	}
+
+	// Named after the buttons: the field replaces the default button.
+	ui_begin(&ui, {800, 600})
+	d := dialog_begin(&ui, {100, "kit.dialog"}, "Rename", {420, 220})
+	text_input(&ui, {101, "kit.dialog.name"}, {d.body.x, d.body.y, d.body.width, 56}, "Name", "Report")
+	dialog_button(&ui, &d, {102, "kit.dialog.ok"}, "Rename", is_default = true)
+	dialog_button(&ui, &d, {103, "kit.dialog.cancel"}, "Cancel", is_cancel = true)
+	dialog_member(&ui, &d, 101, initial = true)
+	dialog_end(&ui, &d)
+	_ = ui_end(&ui)
+	testing.expect(t, !ui.overflow)
+	sc := scopes(&ui)
+	testing.expect_value(t, len(sc), 1)
+	testing.expect(t, sc[0].has_initial)
+	testing.expect_value(t, sc[0].initial, dagda.Object_Id(101))
+	testing.expect_value(t, count(sc[0].members, 101), 1)
+	ev, ok := key(&ui, .Enter, {}, {})
+	testing.expect(t, ok && ev.kind == .Pressed && ev.item == 102)
+	ev, ok = key(&ui, .Escape, {}, {})
+	testing.expect(t, ok && ev.kind == .Dismissed && ev.item == 103)
+
+	// Named before the field and the buttons: the default button does not
+	// take it back.
+	ui_begin(&ui, {800, 600})
+	d = dialog_begin(&ui, {100, "kit.dialog"}, "Rename", {420, 220})
+	dialog_member(&ui, &d, 101, initial = true)
+	text_input(&ui, {101, "kit.dialog.name"}, {d.body.x, d.body.y, d.body.width, 56}, "Name", "Report")
+	dialog_button(&ui, &d, {102, "kit.dialog.ok"}, "Rename", is_default = true)
+	dialog_button(&ui, &d, {103, "kit.dialog.cancel"}, "Cancel", is_cancel = true)
+	dialog_end(&ui, &d)
+	_ = ui_end(&ui)
+	sc = scopes(&ui)
+	testing.expect(t, sc[0].has_initial)
+	testing.expect_value(t, sc[0].initial, dagda.Object_Id(101))
+
+	// Without it the default button is initial, as before.
+	ui_begin(&ui, {800, 600})
+	d = dialog_begin(&ui, {100, "kit.dialog"}, "Rename", {420, 220})
+	text_input(&ui, {101, "kit.dialog.name"}, {d.body.x, d.body.y, d.body.width, 56}, "Name", "Report")
+	dialog_button(&ui, &d, {102, "kit.dialog.ok"}, "Rename", is_default = true)
+	dialog_member(&ui, &d, 101)
+	dialog_end(&ui, &d)
+	_ = ui_end(&ui)
+	sc = scopes(&ui)
+	testing.expect_value(t, sc[0].initial, dagda.Object_Id(102))
+	testing.expect_value(t, count(sc[0].members, 101), 1)
+}
+
 @(test)
 test_select_navigation_and_selection :: proc(t: ^testing.T) {
 	ui: Ui

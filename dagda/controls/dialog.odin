@@ -64,8 +64,11 @@ dialog_close :: proc(d: ^Dialog_State) {
 //
 // When modal is true (the default), a dimmed scrim covers the canvas and a
 // .Modal focus scope traps Tab inside the dialog, moves initial focus to the
-// default button, makes outside presses inert, and returns focus to the opener
-// when the dialog leaves the frame.
+// default button (or to the member passed to dialog_member with initial =
+// true), makes outside presses inert, and returns focus to the opener when the
+// dialog leaves the frame. While a field inside a modal dialog has focus,
+// Escape (and Return, in a single-line field) reaches App.on_key, where
+// controls.key turns it into the cancel (default) button's event (#519).
 //
 // When modal is false, no scrim is painted and a .Group focus scope groups the
 // dialog's controls while leaving the rest of the window interactive. origin
@@ -154,8 +157,8 @@ dialog_begin :: proc(
 
 // dialog_button adds a pinned footer button, laid out right to left (add the
 // default action first). is_default makes it the primary button and initial
-// focus (activated on Return); is_cancel makes activating it (and Escape)
-// report .Dismissed.
+// focus unless dialog_member chose another (activated on Return); is_cancel
+// makes activating it (and Escape) report .Dismissed.
 dialog_button :: proc(ui: ^Ui, d: ^Dialog, info: dagda.Object_Info, text: string, is_default := false, is_cancel := false, variant := Button_Variant.Standard) {
 	t := ui.tokens
 	bh := px(t, t.control_h)
@@ -177,16 +180,27 @@ dialog_button :: proc(ui: ^Ui, d: ^Dialog, info: dagda.Object_Info, text: string
 	add_hit(ui, {id = info.id, kind = .Dialog_Button, control = d.info.id, cancel = is_cancel, is_default = is_default})
 	add_a11y(ui, {id = info.id, role = .Button, name = text, parent = d.info.id})
 	if scope_valid(ui, d.scope) {
-		scope_add(ui, d.scope, info.id, is_default)
+		// A member the app chose as initial focus (#518) keeps it.
+		scope_add(ui, d.scope, info.id, is_default && !scope_has_initial(ui, d.scope))
 	}
 }
 
 // dialog_member lists an app element placed in the body (a field, a checkbox)
-// as part of the dialog's focus scope.
-dialog_member :: proc(ui: ^Ui, d: ^Dialog, id: dagda.Object_Id) {
+// as part of the dialog's focus scope. A control built between dialog_begin
+// and dialog_end is already a member; listing it again changes nothing.
+//
+// initial makes id the dialog's initial focus in place of the default button
+// (#518): a field then opens with the caret in it, and Return in it still
+// presses the default button. Call it before or after building the element
+// and the buttons; the last member named initial wins.
+dialog_member :: proc(ui: ^Ui, d: ^Dialog, id: dagda.Object_Id, initial := false) {
 	if scope_valid(ui, d.scope) {
 		m := control_begin(ui)
-		scope_add(ui, d.scope, id)
+		if initial {
+			scope_set_initial(ui, d.scope, id)
+		} else if !scope_lists(ui, d.scope, id) {
+			scope_add(ui, d.scope, id)
+		}
 		control_end(ui, m)
 	}
 }
