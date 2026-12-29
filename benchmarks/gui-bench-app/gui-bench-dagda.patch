@@ -1,0 +1,84 @@
+--- a/runner/src/frameworks.rs
++++ b/runner/src/frameworks.rs
+@@ -106,6 +106,10 @@
+ const DIOXUS: &[(&str, &str)] = &[(
+     "list",
+     "no virtual list: the app renders the rows of the viewport from the scroll offset",
++)];
++const DAGDA: &[(&str, &str)] = &[(
++    "spinner",
++    "no repeating or rotation animation: every presented frame asks for a rebuild while live is on, and an element rotation turns the square by the host clock",
+ )];
+ 
+ /// Every known framework and edition.
+@@ -260,6 +264,20 @@
+         default: true,
+         full: true,
+         flags: TAURI,
++    },
++    // Dagda (Odin, SDL3): the app lives in the Dagda repository
++    // (benchmarks/gui-bench-app); `just build-dagda` builds it into
++    // apps/dagda/target/release and writes apps/dagda/Cargo.lock so that
++    // `version` records the Dagda revision. It runs by name.
++    Framework {
++        name: "dagda",
++        app: "dagda",
++        package: "dagda",
++        build: "",
++        marks: false,
++        default: false,
++        full: false,
++        flags: DAGDA,
+     },
+ ];
+ 
+--- a/justfile
++++ b/justfile
+@@ -14,6 +14,7 @@
+ build:
+     for app in {{apps}}; do just build-app $app; done
+     just build-editions
++    if [ -d "{{dagda}}" ]; then just build-dagda; fi
+     cd runner && {{limit}}{{build_mem}} cargo build --release
+ 
+ # Build one framework app, such as `just build-app iced`. An app with a web page in `ui/` (the
+@@ -22,6 +23,31 @@
+     cd apps/{{name}} && if [ -f ui/package.json ]; then (cd ui && npm ci && npm run build); fi
+     cd apps/{{name}} && {{limit}}{{build_mem}} cargo build --release
+ 
++# The Dagda checkout (github.com/dagda-framework/dagda) on the branch with
++# benchmarks/gui-bench-app. Dagda apps are Odin, not cargo crates, so the app
++# directory holds only the build output and a Cargo.lock stub that records the
++# Dagda revision for run.json.
++dagda := env_var_or_default("DAGDA", justfile_directory() + "/../dagda")
++
++# Build the Dagda app with Dagda's pinned Odin compiler into
++# `apps/dagda/target/release/dagda-bench`, as `-o:speed`.
++build-dagda:
++    cd {{dagda}} && bash scripts/setup-odin.sh >/dev/null
++    mkdir -p apps/dagda/target/release
++    cd {{dagda}} && {{limit}}{{build_mem}} ./scripts/odin.sh build benchmarks/gui-bench-app \
++        -collection:dagda=. -o:speed -out:{{justfile_directory()}}/apps/dagda/target/release/dagda-bench
++    rev=$(git -C {{dagda}} rev-parse HEAD) && \
++        printf '# Not a cargo lock: the Dagda revision the app was built from.\n[[package]]\nname = "dagda"\nversion = "%s"\nsource = "git+https://github.com/dagda-framework/dagda#%s"\n' \
++        "$(git -C {{dagda}} describe --tags --always)" "$rev" > apps/dagda/Cargo.lock
++
++# Build the Dagda app for the smallest binary (`-o:size`, no debug info) into
++# `apps/dagda/target/min/dagda-bench`. No benchmark runs it.
++build-min-dagda:
++    mkdir -p apps/dagda/target/min
++    cd {{dagda}} && ./scripts/odin.sh build benchmarks/gui-bench-app \
++        -collection:dagda=. -o:size -out:{{justfile_directory()}}/apps/dagda/target/min/dagda-bench
++    strip apps/dagda/target/min/dagda-bench
++
+ # Build the editions that are feature builds of an app: GPUI and iced with their opt-in caching,
+ # and Dioxus Native with the Skia renderer.
+ build-editions:
+@@ -39,6 +65,7 @@
+ # the runner only records their sizes next to those of the builds it measures.
+ build-min:
+     for app in {{apps}}; do just build-min-app $app; done
++    if [ -d "{{dagda}}" ]; then just build-min-dagda; fi
+     just build-min-app gpui-kit min-tuned "--features tuned"
+     just build-min-app iced min-tuned "--features tuned"
+     just build-min-app dioxus min-skia "--no-default-features --features skia"
