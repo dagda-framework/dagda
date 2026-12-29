@@ -25,9 +25,9 @@ app := sdlhost.App{
 }
 ```
 
-- **`dagda.Text_Style`**: optional (`Maybe`) `bold`, `italic`, `underline`, `font_size`, `color`, `font_family` (see [font-families.md](font-families.md)), `background` (a highlight, see [Highlights](#highlights-background-colour)), `strikethrough` (#342), `background_radius`, and `background_padding` (#460, see [Rounded, padded backgrounds (mention chips)](#rounded-padded-backgrounds-mention-chips-460)). Omitted (`nil`) fields inherit the field's default style. `font_size` is in logical points (canvas units for a canvas frame, scaled by the canvas transform; window points for a flow frame). `strikethrough = true` paints a 1-logical-pixel horizontal bar across the run's x-height in the run's colour, snapped to physical pixel edges at 1× and 2×.
+- **`dagda.Text_Style`**: optional (`Maybe`) `bold`, `italic`, `underline`, `font_size`, `color`, `font_family` (see [font-families.md](font-families.md)), `background` (a highlight, see [Highlights](#highlights-background-colour)), `strikethrough` (#342), `background_radius`, `background_padding` (#460, see [Rounded, padded backgrounds (mention chips)](#rounded-padded-backgrounds-mention-chips-460)), and `letter_spacing` (#323, see [Letter spacing](#letter-spacing-323)). Omitted (`nil`) fields inherit the field's default style. `font_size` is in logical points (canvas units for a canvas frame, scaled by the canvas transform; window points for a flow frame). `strikethrough = true` paints a 1-logical-pixel horizontal bar across the run's x-height in the run's colour, snapped to physical pixel edges at 1× and 2×.
 - **`dagda.Text_Style_Span`**: applies `style` to committed UTF-8 byte range `[start, end)`. When multiple valid spans overlap, later spans override earlier spans field-by-field (only explicit non-`nil` fields override).
-- **`dagda.Text_Paragraph_Align`**: sets horizontal alignment (`.Left`, `.Center`, `.Right`) for 0-based hard-break paragraph `paragraph`. Later valid entries for the same paragraph win.
+- **`dagda.Text_Paragraph_Align`**: sets horizontal alignment (`.Left`, `.Center`, `.Right`, `.Justify`, see [Justify, line spacing and paragraph spacing](#justify-line-spacing-and-paragraph-spacing-323)) for 0-based hard-break paragraph `paragraph`. Later valid entries for the same paragraph win.
 - **`dagda.Styled_Text_Entry`**: binds `spans` and `paragraph_aligns` to a stable `Label` element ID (editable or read-only). Leaving both slices empty leaves a slot unbound (`Object_Id(0)` is valid).
 
 - **`dagda.Paragraph_Indent`** (in the separate `App.paragraph_indents` table, #263): per-paragraph `left` indent and `first_line` indent in logical points for the same fields. Every wrapped line starts at `left`; the first line starts at `left + first_line`, so a negative `first_line` is a hanging indent (36pt left with −18pt first-line puts a bullet at 18pt and wrapped lines at 36pt). `Styled_Text_Entry` itself is unchanged, so its existing positional literals keep compiling. Entries are keyed by element ID and 0-based paragraph index; later valid entries win, invalid ones (negative paragraph or left, non-finite) are ignored, and the first line's total is clamped to the text area. For RTL paragraphs the indent mirrors to the right (inline-start) side. Geometry is resolved from the table at every layout — caret, selection, hit-testing, soft wrap, IME composition and `dagda verify` measurement share it — so an indent-only update at the same text revision takes effect on the next rebuild.
@@ -166,6 +166,82 @@ See [examples/mention-chips](../examples/mention-chips/) for a dark/light demo w
 ```sh
 SDL_VIDEODRIVER=dummy SDL_AUDIODRIVER=dummy python3 examples/mention-chips/tests/e2e_mention_chips.py
 SDL_VIDEODRIVER=offscreen SDL_AUDIODRIVER=dummy python3 examples/mention-chips/tests/e2e_mention_chips.py
+```
+
+## Letter spacing (#323)
+
+`Text_Style.letter_spacing` adds space after every grapheme cluster of a run, in logical points (scaled like `font_size`). A negative value tightens the text. It follows PowerPoint's character spacing and CSS `letter-spacing`:
+
+- The space goes after each cluster, the run's last one included, so a spaced word keeps its spacing before the next run.
+- A cluster's advance never goes below zero, however negative the value.
+- Optional ligatures (`liga`, `clig`) are off in a spaced run, so `fi` or `ff` become separate letters with the spacing between them. Required shaping (Arabic joining, marks, Indic reordering) is unchanged.
+- An explicit `0` is a setting: a later span with `letter_spacing = 0` removes an earlier span's spacing from its range. Non-finite values are treated as omitted.
+
+The spacing is part of the layout, not paint: measuring (`measure_text`, `dagda verify`), soft wrapping, glyph positions, hit-testing, the caret, selection highlights, accessibility bounds of inline links and images, and IME composition all include it. Each cluster's extent takes its trailing gap, so a click in the gap after a letter lands on that letter's right half and a selection has no holes between letters. Text typed or composed takes the spacing of the text it continues (or the field's typing style), so a composition draws spaced exactly as it will commit. Hovering a link never changes spacing (`hover_style` ignores it like the other metric fields). Curved text (`App.text_paths`) spaces its glyphs along the path the same way.
+
+```odin
+spans := [?]dagda.Text_Style_Span{
+	{start = 8, end = 12, style = {letter_spacing = 8}},                        // W A V E
+	{start = 13, end = 21, style = {letter_spacing = -1, strikethrough = true}}, // tighter, struck
+}
+```
+
+[examples/text-spacing](../examples/text-spacing/) shows spaced, tightened and struck runs in a label and an editable field:
+
+```sh
+SDL_VIDEODRIVER=dummy SDL_AUDIODRIVER=dummy python3 examples/text-spacing/tests/e2e_text_spacing.py
+```
+
+## Justify, line spacing and paragraph spacing (#323)
+
+Paragraph settings follow PowerPoint's, so an editor shows text the way a slide or PDF export draws it.
+
+- **Justify** (`Label_H_Align.Justify`, in `Text_Paragraph_Align` or a label's `Label_Style.align`): every soft-wrapped line of the paragraph (`App.wrap_text_targets`) is stretched to the full text width by widening its spaces equally. The paragraph's last line, and a line with no space to widen (one long word), sit at the paragraph's start edge: left, or right in a right-to-left paragraph. Trailing spaces still hang past the edge, tabs and no-break spaces are never widened, and a line with tab stops is not justified. A text without wrapping has only last lines, so it draws as start-aligned.
+- **`dagda.Paragraph_Spacing`** (in the separate `App.paragraph_spacings` table): per-paragraph `line_spacing`, `space_before` and `space_after`, keyed by element ID and 0-based paragraph index like `Paragraph_Indent`, so `Styled_Text_Entry` is unchanged.
+  - `line_spacing` is a multiple of the line height (`1.0`, `1.15`, `1.5`, `2.0`, ...; `0` means single, other values clamp to 0.5–10). Each visual line of the paragraph, wrapped ones included, is that many line heights below the previous one. The extra space goes above the line's text, so a paragraph's first line moves down too; below 1 the lines overlap, but the text's first line never rises above the top of the text area.
+  - `space_before` and `space_after` are logical points (scaled like `font_size`), added above the paragraph's first line and below its last. Space before the first paragraph and after the last are kept, as in PowerPoint.
+  - Invalid entries (negative paragraph or values, non-finite values) are ignored; the later of two valid entries for the same paragraph wins. Ownership and stability follow `Paragraph_Indent`.
+
+All of it is layout: wrapping, the caret, hit-testing, selection highlights, vertical caret movement, scrolling, IME composition, accessibility bounds of inline links and images, `measure_styled_text` (its new last parameter `spacings`) and `dagda verify` follow it. A widened space hit-tests and selects across its whole width: a click in its left half puts the caret before the space, in its right half after it. A click in the space above a line belongs to that line. Defaults (no `Justify`, no table entries) leave the layout exactly as before.
+
+```odin
+aligns := [?]dagda.Text_Paragraph_Align{{paragraph = 1, align = .Justify}}
+spacings := [?]dagda.Paragraph_Spacing{
+	{id = BODY_ID, paragraph = 0, space_after = 16},
+	{id = BODY_ID, paragraph = 2, line_spacing = 2, space_before = 10},
+}
+app := sdlhost.App{
+	// ...
+	styled_texts       = styled[:], // {id = BODY_ID, paragraph_aligns = aligns[:]}
+	wrap_text_targets  = wrap[:],
+	paragraph_spacings = spacings[:],
+}
+```
+
+[examples/paragraph-spacing](../examples/paragraph-spacing/) shows a justified paragraph, double spacing and space before and after in a label and an editable field:
+
+```sh
+SDL_VIDEODRIVER=dummy SDL_AUDIODRIVER=dummy python3 examples/paragraph-spacing/tests/e2e_paragraph_spacing.py
+```
+
+## Vertical anchoring (#323)
+
+Text in a box can sit at its top, middle or bottom, like a slide's text box anchoring:
+
+- **Labels**: `Label_Style.valign` takes `.Top`, `.Middle` and, new last, `.Bottom`. A bottom-anchored block's last line ends at the same padding from the bottom edge that `.Top` keeps from the top, on the rich-text, multiline and single-line paths. A block taller than the label overflows above it and is clipped, as `.Middle` overflows both ways.
+- **Editable fields**: `Field_Style.valign` (new last field; nil means `.Top`, today's layout) anchors the text block of a field laid out as rich text: one with an `App.styled_texts` entry (it may have no spans), wrapping, links, inline images, paragraph settings or a text family. `.Middle` centres the block between the top and bottom padding, and `.Bottom` sits it on the bottom padding, so the field's text grows upward as lines are added. Once the text is taller than the field it starts at the top and scrolls as before. A plain, non-wrapping field without rich text keeps `.Top`.
+
+Drawing, the caret, hit-testing, selection highlights, IME composition, accessibility bounds of links and inline images, and `dagda verify` all use the anchored layout. Driver `inspect` and `tree` report `"valign":"bottom"` in a label's `"style"` and a field's `"field_style"`.
+
+```odin
+label_styles := [?]dagda.Label_Style_Entry{{id = CAPTION_ID, style = {valign = .Bottom}}}
+field_styles := [?]dagda.Field_Style{{id = BODY_ID, valign = .Middle}}
+```
+
+[examples/text-anchoring](../examples/text-anchoring/) shows all three anchors for labels and editable fields:
+
+```sh
+SDL_VIDEODRIVER=dummy SDL_AUDIODRIVER=dummy python3 examples/text-anchoring/tests/e2e_text_anchoring.py
 ```
 
 ## Storage lifetime

@@ -135,6 +135,10 @@ Shaper :: struct {
 	lines:     map[Shape_Key]^Shaped_Line,
 	lines_scan_frame: u64, // frame of the last eviction scan, plus one (0: none yet)
 	uncached:  ^Shaped_Line, // see shape_line_range
+	// A justified space's layout stretched to its piece's width (#323, see
+	// shaped_line_stretched); valid until the next stretched lookup.
+	stretched:          Shaped_Line,
+	stretched_clusters: [dynamic]Shaped_Cluster,
 	no_glyph:  Cached_Glyph, // see shaped_glyph_store
 	glyphs:    map[Shaped_Glyph_Key]Cached_Glyph,
 	// Each glyph's horizontal outline extent [xMin, xMax] in em, for the
@@ -402,6 +406,7 @@ font_shaper_destroy :: proc(font: ^Font) {
 	if s.uncached != nil {
 		shaped_line_free(s, s.uncached)
 	}
+	delete(s.stretched_clusters)
 	for _, &g in s.glyphs {
 		delete(g.alpha, s.allocator)
 		delete(g.rgba, s.allocator)
@@ -692,6 +697,13 @@ shape_line_build :: proc(font: ^Font, s: ^Shaper, line: ^Shaped_Line, start: int
 		return false
 	}
 	kbts.ShapeBegin(ctx, line.rtl ? .KBTS_DIRECTION_RTL : .KBTS_DIRECTION_LTR, .DONT_KNOW)
+	// Letter spacing (#323) goes between letters, so optional ligatures,
+	// which would join them into one glyph, are off (as in CSS).
+	tracked := style.tracking != 0
+	if tracked {
+		kbts.ShapePushFeature(ctx, .liga, 0)
+		kbts.ShapePushFeature(ctx, .clig, 0)
+	}
 	if substituted && len(emoji.by_cp) == 0 {
 		for r in runes[cp_start:cp_end] { kbts.ShapeCodepoint(ctx, r) }
 	} else if len(emoji.by_cp) == 0 {
@@ -708,6 +720,10 @@ shape_line_build :: proc(font: ^Font, s: ^Shaper, line: ^Shaped_Line, start: int
 				kbts.ShapeCodepointWithUserId(ctx, r, c.int(k))
 			}
 		}
+	}
+	if tracked {
+		_ = kbts.ShapePopFeature(ctx, .clig)
+		_ = kbts.ShapePopFeature(ctx, .liga)
 	}
 	kbts.ShapeEnd(ctx)
 
@@ -828,6 +844,15 @@ shape_line_build :: proc(font: ^Font, s: ^Shaper, line: ^Shaped_Line, start: int
 			cl.x0, cl.x1 = min(cl.x0, left), max(cl.x1, right)
 		}
 		pen += g.advance
+		// Letter spacing (#323): after a cluster's last glyph in visual
+		// order. The cluster's extent takes the gap, so hit-testing,
+		// selection and wrapping see it; a negative value never makes the
+		// cluster's advance negative.
+		if style.tracking != 0 && (vk + 1 == len(visual) || int(cp_cluster[logical[visual[vk + 1]].cp]) != ci) {
+			add := max(style.tracking, cl.x0 - pen)
+			pen += add
+			cl.x1 = max(cl.x0, pen)
+		}
 	}
 	line.width = pen
 
@@ -1067,6 +1092,37 @@ shaped_hit_test :: proc(line: ^Shaped_Line, x: f32) -> (offset: int, affinity: C
 
 Shaped_Span :: struct {
 	x0, x1: f32,
+}
+
+// shaped_line_stretched returns line laid out over width instead of its
+// shaped width (#323): every cluster's extent is scaled by width/line.width,
+// so a justified space piece hit-tests, selects and places the caret across
+// all of its widened advance. Glyphs keep their positions (a space draws
+// nothing). The result lives in the shaper and is valid until the next
+// call; without memory, or for an empty line, line itself is returned.
+@(private = "package")
+shaped_line_stretched :: proc(font: ^Font, line: ^Shaped_Line, width: f32) -> ^Shaped_Line {
+	s := font.shaper
+	if s == nil || line == nil || line.width <= 0 || len(line.clusters) == 0 {
+		return line
+	}
+	clear(&s.stretched_clusters)
+	if s.stretched_clusters.allocator.procedure == nil {
+		s.stretched_clusters.allocator = s.allocator
+	}
+	if err := reserve(&s.stretched_clusters, len(line.clusters)); err != nil || cap(s.stretched_clusters) < len(line.clusters) {
+		return line
+	}
+	k := width / line.width
+	for c in line.clusters {
+		sc := c
+		sc.x0, sc.x1 = c.x0 * k, c.x1 * k
+		append(&s.stretched_clusters, sc)
+	}
+	s.stretched = line^
+	s.stretched.clusters = s.stretched_clusters[:]
+	s.stretched.width = width
+	return &s.stretched
 }
 
 // shaped_selection_spans appends the visual spans covering bytes [a, b):

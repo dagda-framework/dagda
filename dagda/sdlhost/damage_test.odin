@@ -949,3 +949,62 @@ test_damage_text_pad_uses_only_faces_that_draw_it :: proc(t: ^testing.T) {
 	testing.expect(t, !text_band_visible(&h, cyr_el, box, px, 1, 1, clip))
 	testing.expect(t, text_band_visible(&h, cyr_el, box, px, 1, 1, {758, 510, 4, 4}))
 }
+
+// paint_cull_far_outside only rejects what the full paths would reject: an
+// element it calls far outside the clip has no damage rectangle there. The
+// fallback face's 8 em ink box makes the label margin as wide as it gets.
+@(test)
+test_paint_cull_far_outside_is_conservative :: proc(t: ^testing.T) {
+	h: Host
+	fallbacks := [?]string{DM_TEST_FONT}
+	if !testing.expect(t, font_init_with_paths(&h.font, #directory + "/../../tests/fonts/adwaita/AdwaitaSans-Subset.ttf", fallbacks[:])) { return }
+	defer font_destroy(&h.font)
+	if !testing.expect_value(t, len(h.font.fallbacks), 1) { return }
+	fb := h.font.fallbacks[0].face
+	em := FT_Pos(fb.units_per_EM)
+	fb.bbox = {xMin = -8 * em, yMin = -8 * em, xMax = 8 * em, yMax = 8 * em}
+	font_note_ink_extent(&h.font, fb)
+
+	graphics := [?]Graphic{{id = 1, fill = {40, 40, 40, 255}, stroke = {200, 0, 0, 255}, stroke_width = 12}}
+	h.app.graphics = graphics[:]
+	clip := sdl.Rect{0, 400, 800, 300}
+	Case :: struct { kind: dagda.Element_Kind, id: dagda.Object_Id, text: string }
+	cases := [?]Case{
+		{.Rectangle, 1, ""}, {.Ellipse, 1, ""}, {.Frame, 2, ""}, {.Handle, 3, ""}, {.Custom, 4, ""},
+		{.Label, 5, "Total: 42"}, {.Label, 5, "Total: Ж"}, {.Label, 5, "Ж́"},{.Label, 5, "Á́́"}, {.Button, 6, "Go"},
+	}
+	for scale in ([?]f32{1, 2}) {
+		c := paint_cull_begin(&h, scale, scale)
+		for cs in cases {
+			rejected, near_kept := 0, 0
+			for y := f32(-4000); y <= 4000; y += 7 {
+				box := dagda.Rect{100, y, 200, 30}
+				el := dagda.Resolved_Element{info = {id = cs.id}, kind = cs.kind, text = cs.text, bounds = box}
+				if paint_cull_far_outside(&c, el, box, clip) {
+					rejected += 1
+					paint := damage_element_bounds_px(&h, el, box, scale, scale, clip)
+					testing.expectf(t, paint.w <= 0 || paint.h <= 0,
+						"%v %q at y=%v scale %v: culled, but the damage pass paints %v", cs.kind, cs.text, y, scale, paint)
+				} else if (y + 30) * scale > f32(clip.y) && y * scale < f32(clip.y + clip.h) {
+					near_kept += 1
+				}
+			}
+			// Elements on the clip are kept, and the fast path does reject
+			// rows far away (except buttons, which always take the full path).
+			testing.expectf(t, near_kept > 0, "%v %q: nothing kept on the clip", cs.kind, cs.text)
+			if cs.kind == .Button {
+				testing.expectf(t, rejected == 0, "buttons take the full path, %d rejected", rejected)
+			} else {
+				testing.expectf(t, rejected > 0, "%v %q: no far row rejected", cs.kind, cs.text)
+			}
+		}
+	}
+
+	// A frame with rotations turns the shortcut off.
+	rotations := [?]dagda.Element_Rotation{{id = 99, angle_degrees = 30}}
+	h.frame.rotations = rotations[:]
+	c := paint_cull_begin(&h, 1, 1)
+	far := dagda.Resolved_Element{info = {id = 1}, kind = .Rectangle, bounds = {100, -4000, 200, 30}}
+	testing.expect(t, !paint_cull_far_outside(&c, far, far.bounds, clip), "rotations disable the fast rejection")
+	h.frame.rotations = nil
+}

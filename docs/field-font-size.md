@@ -50,7 +50,8 @@ All editable-field geometry reads `text_edit_layout`, `text_edit_multiline_layou
 - **Caret-anchored popovers (#346)**: `popover_anchor_rect` uses `text_edit_caret_band`, so a popover anchored to a 14 pt field opens immediately below the 20 pt caret band.
 - **Accessibility caret rectangles**: macOS `accessibilityFrameForRange:` (`el_frame_for_range`) uses `text_edit_caret_pos` and reports the field's caret X, Y, and `px` height for both plain and masked fields.
 - **`dagda verify` and `measure_canvas_element`**: `host_text_audit` (`audit.json` `text_fit.px` and measured text rect) and `measure_canvas_element` measure editable fields at their configured `font_size`.
-- **Driver `inspect` and `tree`**: editable fields with a resolved `Field_Style` include `"field_style":{...}` containing only explicit fields (`"font_size"`, `"corner_radius"`, `"box"`); unstyled fields omit the key.
+- **Driver `inspect` and `tree`**: editable fields with a resolved `Field_Style` include `"field_style":{...}` containing only explicit fields (`"font_size"`, `"corner_radius"`, `"box"`, `"corner_style"`, `"valign"`); unstyled fields omit the key.
+- **Vertical anchoring (#323)**: `valign: Maybe(dagda.Label_V_Align)` anchors a rich-text field's text at the top (nil, today's layout), middle or bottom of the field while it fits. See [styled-text.md](styled-text.md#vertical-anchoring-323).
 
 ## Corner radius and borderless box mode (#397)
 

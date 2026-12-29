@@ -47,6 +47,60 @@ code and how to check the fix.
   features on a machine that had the Inno install lists the app once, and
   its folder holds `uninstall.exe`, not `unins000.exe`.
 
+## v0.30.0: letter spacing in rich text
+
+- **What changed:** `dagda.Text_Style` has a new last field,
+  `letter_spacing: Maybe(f32)` (#323): points added after every grapheme
+  cluster of a span, negative to tighten. It takes part in measuring,
+  wrapping, hit-testing, the caret, selection and IME composition, like
+  `font_size` ([Letter spacing](styled-text.md#letter-spacing-323)).
+  Strikethrough (`Text_Style.strikethrough`, #342) is unchanged.
+- **Fix:** nothing needed; existing spans leave the field `nil` and lay
+  out as before. Use `letter_spacing` on a span to space or tighten its
+  letters.
+- **Check:** build with the pinned compiler and compare `--snap` PNGs and
+  `--tree` JSON of your text views before and after the upgrade; without
+  `letter_spacing` they are byte-identical.
+
+## v0.30.0: justify, line spacing and paragraph spacing
+
+- **What changed:** paragraph settings for rich text (#323,
+  [styled-text.md](styled-text.md#justify-line-spacing-and-paragraph-spacing-323)):
+  - `dagda.Label_H_Align` has a new last value, `.Justify`.
+  - `sdlhost.App` has a new last field, `paragraph_spacings:
+    []dagda.Paragraph_Spacing` (line spacing as a multiple, space before
+    and after in points), resolved into a new last `dagda.Frame` field,
+    `paragraph_spacings`.
+  - `measure_styled_text` and `measure_styled_text_with_font` take a new
+    last parameter, `spacings`, and `sdlhost.Render_Png_Tables` a new last
+    field, `paragraph_spacings`.
+- **Fix:** an exhaustive `switch` on `Label_H_Align` in your code no
+  longer compiles ("Unhandled switch case: Justify"): add a `.Justify`
+  case (treat it like `.Left` if you draw text yourself). Nothing else is
+  needed; use `.Justify` and `App.paragraph_spacings` to justify text and
+  space lines and paragraphs.
+- **Check:** build with the pinned compiler, then compare `--snap` PNGs and
+  `--tree` JSON of your text views before and after the upgrade; without
+  `.Justify` or spacing entries they are byte-identical.
+
+## v0.30.0: bottom-anchored labels and anchored editable fields
+
+- **What changed:** vertical anchoring for rich text (#323,
+  [styled-text.md](styled-text.md#vertical-anchoring-323)):
+  - `dagda.Label_V_Align` has a new last value, `.Bottom`, for labels.
+  - `dagda.Field_Style` has a new last field, `valign:
+    Maybe(Label_V_Align)`, which anchors an editable rich-text field's
+    text at its top (nil), middle or bottom.
+  - Driver `inspect` and `tree` may report `"valign":"bottom"` in a
+    label's `"style"` and `"valign"` in a field's `"field_style"`.
+- **Fix:** an exhaustive `switch` on `Label_V_Align` in your code no
+  longer compiles ("Unhandled switch case: Bottom"): add a `.Bottom`
+  case. Nothing else is needed; use `.Bottom` and `Field_Style.valign`
+  to anchor text.
+- **Check:** build with the pinned compiler, then compare `--snap` PNGs and
+  `--tree` JSON of your text views before and after the upgrade; without
+  `.Bottom` or `Field_Style.valign` they are byte-identical.
+
 ## v0.29.0: Odin dev-2026-12a
 
 - **What changed:**

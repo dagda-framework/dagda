@@ -44,6 +44,19 @@ import "core:unicode/utf8"
 // visual line into one rounded shape. Both are paint-only: layout, wrapping,
 // glyph positions, hit-testing, caret and selection geometry are unchanged.
 // When neither is set, painting is unchanged.
+//
+// letter_spacing (#323) adds space after every grapheme cluster of the run,
+// in logical points (scaled like font_size); a negative value tightens the
+// text. It changes layout: measuring, wrapping, glyph positions,
+// hit-testing, the caret, selection and IME composition all include it. A
+// cluster's advance never goes below zero, however negative the value.
+// Optional ligatures (liga, clig) are turned off in a run with a non-zero
+// spacing, so the spacing lands between the letters a ligature would have
+// joined. Zero or omitted keeps today's layout; non-finite values are
+// treated as omitted.
+//
+// strikethrough (#342) paints a bar across the run's x-height; see
+// docs/styled-text.md.
 Text_Style :: struct {
 	bold:               Maybe(bool),
 	italic:             Maybe(bool),
@@ -55,6 +68,7 @@ Text_Style :: struct {
 	strikethrough:      Maybe(bool),
 	background_radius:  Maybe(f32),
 	background_padding: Maybe(f32),
+	letter_spacing:     Maybe(f32),
 }
 
 // Text_Style_Span applies style to committed UTF-8 byte range [start, end).
@@ -139,6 +153,17 @@ text_style_background_padding :: proc(s: Text_Style) -> (padding: f32, ok: bool)
 	return v, true
 }
 
+// text_style_letter_spacing returns the explicit letter spacing in points
+// when it is finite (zero included: an explicit zero overrides an earlier
+// span's spacing).
+text_style_letter_spacing :: proc(s: Text_Style) -> (spacing: f32, ok: bool) {
+	v, has := s.letter_spacing.?
+	if !has || math.is_nan(v) || math.is_inf(v) {
+		return 0, false
+	}
+	return v, true
+}
+
 // text_style_sanitize drops invalid numeric fields (non-positive/non-finite
 // font_size, negative/non-finite background_radius or background_padding) or a
 // blank font_family, leaving them omitted, and trims the family name.
@@ -158,6 +183,9 @@ text_style_sanitize :: proc(s: Text_Style) -> Text_Style {
 	if _, ok := text_style_background_padding(s); !ok {
 		out.background_padding = nil
 	}
+	if _, ok := text_style_letter_spacing(s); !ok {
+		out.letter_spacing = nil
+	}
 	return out
 }
 
@@ -173,7 +201,8 @@ text_style_is_set :: proc(s: Text_Style) -> bool {
 	_, has_strike := s.strikethrough.?
 	_, has_bg_radius := text_style_background_radius(s)
 	_, has_bg_padding := text_style_background_padding(s)
-	return has_bold || has_italic || has_underline || has_size || has_color || has_family || has_background || has_strike || has_bg_radius || has_bg_padding
+	_, has_spacing := text_style_letter_spacing(s)
+	return has_bold || has_italic || has_underline || has_size || has_color || has_family || has_background || has_strike || has_bg_radius || has_bg_padding || has_spacing
 }
 
 // Text_Highlight is one resolved background range of styled text (#291, #460):
@@ -195,7 +224,7 @@ Text_Highlight :: struct {
 // text_style_only_background reports whether s sets a background field
 // (background, background_radius, or background_padding) and no field that
 // affects the glyphs (bold, italic, underline, strikethrough, a valid font
-// size, colour or a non-blank family). Such a span never changes a run's glyph
+// size, colour, a non-blank family or letter spacing). Such a span never changes a run's glyph
 // style, so glyph layout skips it: its boundaries are not style boundaries.
 text_style_only_background :: proc(s: Text_Style) -> bool {
 	_, has_bg := s.background.?
@@ -353,7 +382,7 @@ text_style_span_valid :: proc(text: string, span: Text_Style_Span) -> bool {
 
 // label_h_align_valid reports whether a is one of the defined horizontal alignments.
 label_h_align_valid :: proc(a: Label_H_Align) -> bool {
-	return a == .Left || a == .Center || a == .Right
+	return a == .Left || a == .Center || a == .Right || a == .Justify
 }
 
 // Paragraph_Indent sets paragraph indents for one hard-break paragraph
@@ -392,6 +421,59 @@ paragraph_indent_of :: proc(frame: Frame, id: Object_Id, paragraph: int) -> (lef
 	for e in frame.paragraph_indents {
 		if e.id == id && e.paragraph == paragraph && paragraph_indent_valid(e) {
 			left, first_line, ok = e.left, e.first_line, true
+		}
+	}
+	return
+}
+
+// Paragraph_Spacing sets line and paragraph spacing for one hard-break
+// paragraph (0-based index, split on '\n') of the Label element id (#323),
+// following PowerPoint's paragraph settings:
+//
+//   - line_spacing is a multiple of the font's line height (1.0 single,
+//     1.15, 1.5, 2.0, ...); each visual line of the paragraph, wrapped ones
+//     included, is that many line heights below the one before. The extra
+//     space goes above the line's text, so the first line of a paragraph
+//     moves down too. Values below 1 tighten the lines (the first line of
+//     the text never moves above the top of the text area). 0 means single
+//     spacing; other values are clamped to [0.5, 10].
+//   - space_before and space_after are logical points (scaled like
+//     font_size) added above the paragraph's first line and below its last.
+//     Space before the text's first paragraph and after its last are kept,
+//     as in PowerPoint, so they move text in a fixed box.
+//
+// It lives in its own host table (App.paragraph_spacings in sdlhost), like
+// Paragraph_Indent, so Styled_Text_Entry is unchanged. Invalid entries
+// (negative paragraph, negative or non-finite values) are ignored; when
+// several valid entries name the same element and paragraph, the later one
+// wins. Paragraphs are tracked by index only, as for Paragraph_Indent.
+Paragraph_Spacing :: struct {
+	id:           Object_Id,
+	paragraph:    int,
+	line_spacing: f32,
+	space_before: f32,
+	space_after:  f32,
+}
+
+PARAGRAPH_LINE_SPACING_MIN :: f32(0.5)
+PARAGRAPH_LINE_SPACING_MAX :: f32(10)
+
+paragraph_spacing_valid :: proc(e: Paragraph_Spacing) -> bool {
+	finite :: proc(v: f32) -> bool { return !math.is_nan(v) && !math.is_inf(v) }
+	return e.paragraph >= 0 && finite(e.line_spacing) && finite(e.space_before) && finite(e.space_after) &&
+		e.line_spacing >= 0 && e.space_before >= 0 && e.space_after >= 0
+}
+
+// paragraph_spacing_of returns the spacing declared for one paragraph of
+// element id in the frame's resolved table: line_spacing as a multiple
+// (1 when none or 0 was declared, otherwise clamped), space before and after
+// in points (0 when none), and ok=false when no entry names the paragraph.
+paragraph_spacing_of :: proc(frame: Frame, id: Object_Id, paragraph: int) -> (line_spacing, space_before, space_after: f32, ok: bool) {
+	line_spacing = 1
+	for e in frame.paragraph_spacings {
+		if e.id == id && e.paragraph == paragraph && paragraph_spacing_valid(e) {
+			line_spacing = e.line_spacing == 0 ? 1 : clamp(e.line_spacing, PARAGRAPH_LINE_SPACING_MIN, PARAGRAPH_LINE_SPACING_MAX)
+			space_before, space_after, ok = e.space_before, e.space_after, true
 		}
 	}
 	return

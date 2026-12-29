@@ -35,11 +35,15 @@ Font_Family :: struct {
 Text_Family_Entry :: dagda.Text_Family_Entry
 
 // Run_Face selects the faces a run is drawn with: a family and the bold and
-// italic style within it.
+// italic style within it. tracking is the run's letter spacing (#323) in
+// layout pixels, added after every grapheme cluster when the run is shaped
+// (shape_line_build); it is part of the face so every shaped-line cache,
+// paragraph cache and run comparison keys on it. Zero is plain text.
 @(private = "package")
 Run_Face :: struct {
-	style:  Font_Style_Face,
-	family: u8, // 0: the UI font; otherwise Font.families[family - 1]
+	style:    Font_Style_Face,
+	family:   u8, // 0: the UI font; otherwise Font.families[family - 1]
+	tracking: f32,
 }
 
 // At most FONT_FAMILIES_MAX families resolve per Font (Run_Face.family is a

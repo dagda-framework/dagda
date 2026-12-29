@@ -454,7 +454,7 @@ button_text_layout :: proc(h: ^Host, el: dagda.Resolved_Element, bounds: dagda.R
 		inset := max(style.inset.? or_else 12, 0) * canvas_scale
 		start_x: f32
 		switch style.align.? or_else .Center {
-		case .Left:   start_x = bounds.x + inset
+		case .Left, .Justify: start_x = bounds.x + inset
 		case .Right:  start_x = bounds.x + bounds.width - inset - total_w
 		case .Center: start_x = bounds.x + (bounds.width - total_w) * 0.5
 		}
@@ -469,7 +469,7 @@ button_text_layout :: proc(h: ^Host, el: dagda.Resolved_Element, bounds: dagda.R
 	} else if styled {
 		inset := max(style.inset.? or_else 12, 0) * (dagda.button_style_is_set(style) ? canvas_scale : text_scale)
 		switch style.align.? or_else .Center {
-		case .Left:   tx = bounds.x + inset
+		case .Left, .Justify: tx = bounds.x + inset
 		case .Right:  tx = bounds.x + bounds.width - inset - tw
 		case .Center: tx = bounds.x + (bounds.width - tw) * 0.5
 		}

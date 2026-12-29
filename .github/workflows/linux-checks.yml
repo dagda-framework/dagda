@@ -940,6 +940,33 @@ jobs:
           SDL_VIDEODRIVER=dummy python3 examples/paragraph-indents/tests/e2e_paragraph_indents.py
           SDL_VIDEODRIVER=offscreen python3 examples/paragraph-indents/tests/e2e_paragraph_indents.py
 
+      - name: Run the letter spacing and strikethrough acceptance test (#323)
+        env:
+          SDL_AUDIODRIVER: dummy
+        run: |
+          ./scripts/odin.sh check examples/text-spacing -collection:dagda=. -target:darwin_arm64
+          ./scripts/odin.sh check examples/text-spacing -collection:dagda=. -target:windows_amd64
+          SDL_VIDEODRIVER=dummy python3 examples/text-spacing/tests/e2e_text_spacing.py
+          SDL_VIDEODRIVER=offscreen python3 examples/text-spacing/tests/e2e_text_spacing.py
+
+      - name: Run the justify and paragraph spacing acceptance test (#323)
+        env:
+          SDL_AUDIODRIVER: dummy
+        run: |
+          ./scripts/odin.sh check examples/paragraph-spacing -collection:dagda=. -target:darwin_arm64
+          ./scripts/odin.sh check examples/paragraph-spacing -collection:dagda=. -target:windows_amd64
+          SDL_VIDEODRIVER=dummy python3 examples/paragraph-spacing/tests/e2e_paragraph_spacing.py
+          SDL_VIDEODRIVER=offscreen python3 examples/paragraph-spacing/tests/e2e_paragraph_spacing.py
+
+      - name: Run the vertical text anchoring acceptance test (#323)
+        env:
+          SDL_AUDIODRIVER: dummy
+        run: |
+          ./scripts/odin.sh check examples/text-anchoring -collection:dagda=. -target:darwin_arm64
+          ./scripts/odin.sh check examples/text-anchoring -collection:dagda=. -target:windows_amd64
+          SDL_VIDEODRIVER=dummy python3 examples/text-anchoring/tests/e2e_text_anchoring.py
+          SDL_VIDEODRIVER=offscreen python3 examples/text-anchoring/tests/e2e_text_anchoring.py
+
       - name: Run the find highlights acceptance test (#291)
         env:
           SDL_AUDIODRIVER: dummy
@@ -1364,6 +1391,13 @@ jobs:
           ./scripts/odin.sh version
           echo "compiler: $(./scripts/odin.sh version)"
 
+      # Start from a plain Latin layout whatever the previous job on this
+      # machine left selected (see the IME probe job below).
+      - name: Select the ABC keyboard layout
+        run: |
+          swiftc -O -o "$RUNNER_TEMP/ime_keys" examples/shaped-text/tests/macos_ime_keys.swift
+          "$RUNNER_TEMP/ime_keys" select com.apple.keylayout.ABC
+
       - name: Present two Dagda frames to a detached NSImageView (#173)
         env:
           SDL_VIDEODRIVER: dummy
@@ -1644,6 +1678,9 @@ jobs:
           MULTILINE=1 python3 examples/multiline-text/tests/e2e_multiline_text.py
           python3 examples/shared-text/tests/e2e_shared_text.py build/shared-text-capture-macos
           python3 examples/styled-text/tests/e2e_styled_text.py
+          python3 examples/text-spacing/tests/e2e_text_spacing.py
+          python3 examples/paragraph-spacing/tests/e2e_paragraph_spacing.py
+          python3 examples/text-anchoring/tests/e2e_text_anchoring.py
           MENUS=1 python3 examples/menu-bar/tests/e2e_menu_bar.py
           python3 examples/toolbar-dropdowns/tests/e2e_toolbar_dropdowns.py
 
@@ -2137,6 +2174,16 @@ jobs:
         run: |
           sw_vers
           python3 examples/shaped-text/tests/native_ime_probe.py --out "$RUNNER_TEMP/ime-probe"
+
+      # The probe restores the input source it found, so once one run left
+      # Japanese selected, every later run "restored" Japanese, and the next
+      # job on this machine inherited it (the native panel smoke then never
+      # found the open panel). Leave the runner on a plain Latin layout.
+      - name: Leave the runner on the ABC keyboard layout
+        if: always()
+        run: |
+          swiftc -O -o "$RUNNER_TEMP/ime_keys" examples/shaped-text/tests/macos_ime_keys.swift
+          "$RUNNER_TEMP/ime_keys" select com.apple.keylayout.ABC
 
       - name: Keep the probe transcript
         if: always()

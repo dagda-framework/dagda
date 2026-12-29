@@ -51,6 +51,7 @@ Render_Png_Tables :: struct {
 	wrap_text_targets:   []dagda.Object_Id,
 	disable_smooth_text: bool,
 	custom_drawings: []Custom_Drawing,
+	paragraph_spacings: []dagda.Paragraph_Spacing,
 }
 
 // RENDER_PNG_MAX_PIXELS bounds one output dimension before any

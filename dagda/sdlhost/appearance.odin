@@ -555,7 +555,7 @@ appearance_poll_periodic :: proc(h: ^Host, now_ms: u64, video_driver: string) ->
 	if (video_driver == "dummy" || video_driver == "offscreen") && !forced {
 		return false
 	}
-	if now_ms < h.appearance.last_poll_ms + APPEARANCE_POLL_INTERVAL_MS {
+	if now_ms < appearance_next_poll_ms(h) {
 		return false
 	}
 	h.appearance.last_poll_ms = now_ms
@@ -563,6 +563,16 @@ appearance_poll_periodic :: proc(h: ^Host, now_ms: u64, video_driver: string) ->
 		return true
 	}
 	return appearance_refresh(h)
+}
+
+// appearance_next_poll_ms is when the next periodic poll is due: the first
+// whole multiple of APPEARANCE_POLL_INTERVAL_MS after the last poll, on the
+// host clock. Every window of a multi-window app polls on the same
+// boundaries, so their polls share one loop pass instead of each waking the
+// loop at its own time.
+@(private = "package")
+appearance_next_poll_ms :: proc(h: ^Host) -> u64 {
+	return (h.appearance.last_poll_ms / APPEARANCE_POLL_INTERVAL_MS + 1) * APPEARANCE_POLL_INTERVAL_MS
 }
 
 // appearance_wait_ms shortens an idle wait to the next periodic appearance
@@ -576,7 +586,7 @@ appearance_wait_ms :: proc(h: ^Host, now_ms: u64, video_driver: string, wait: c.
 	if (h.appearance.headless || video_driver == "dummy" || video_driver == "offscreen") && !forced {
 		return wait
 	}
-	next := h.appearance.last_poll_ms + APPEARANCE_POLL_INTERVAL_MS
+	next := appearance_next_poll_ms(h)
 	if next <= now_ms {
 		return 0
 	}

@@ -13,15 +13,28 @@ Label_Box :: enum u8 {
 	None, // text only, over whatever is behind the label
 }
 
+// Label_H_Align is a paragraph's horizontal alignment. Justify (#323)
+// stretches every soft-wrapped line of a paragraph to the full text width by
+// widening its spaces, except the paragraph's last line, which sits at the
+// paragraph's start edge (left, or right in a right-to-left paragraph), as
+// does a line with no space to widen. Justify applies to styled text
+// (sdlhost.App.styled_texts and the tables that give an element the styled
+// layout); a plain single-line label treats it as Left.
 Label_H_Align :: enum u8 {
 	Left,
 	Center,
 	Right,
+	Justify,
 }
 
+// Label_V_Align places a text block vertically in its box: at the top
+// padding, centred, or (#323, appended last) at the bottom padding, so the
+// last line's box ends where a .Top block's first line begins from the
+// other edge. Editable fields take it through Field_Style.valign.
 Label_V_Align :: enum u8 {
 	Top,
 	Middle,
+	Bottom,
 }
 
 // Font_Weight picks the face a label or button draws its text with. The host
@@ -50,7 +63,9 @@ Font_Weight :: enum u8 {
 //   font_size  24 points scaled like other host text (clamped canvas scale)
 //   align      single-line: centered (at least 12 points from the left edge)
 //              with hard line breaks: .Left
-//   valign     single-line: .Middle; with hard line breaks: .Top
+//   valign     single-line: .Middle; with hard line breaks: .Top. .Bottom
+//              (#323) sits the text block on the bottom padding; a block
+//              taller than the box overflows above it
 //   inset      16 points scaled like the omitted font size (at least 10
 //              window points, 4 when zoomed), whether or not the box paints
 //

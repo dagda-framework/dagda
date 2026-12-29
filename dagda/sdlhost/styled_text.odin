@@ -52,10 +52,12 @@ host_resolve_styled_texts :: proc(h: ^Host) -> bool {
 	clear(&h.paragraph_indents)
 	clear(&h.paragraph_tabs)
 	clear(&h.tab_stops)
+	clear(&h.paragraph_spacings)
 	clear(&h.text_edit.typing_styles)
 	clear(&h.text_families)
 	h.frame.styled_texts = nil
 	h.frame.paragraph_indents = nil
+	h.frame.paragraph_spacings = nil
 	h.frame.text_families = nil
 	h.frame.wrap_text_targets = h.app.wrap_text_targets
 	h.font.registered = h.app.font_families
@@ -117,7 +119,7 @@ host_resolve_styled_texts :: proc(h: ^Host) -> bool {
 		}
 	}
 
-	if len(h.app.styled_texts) == 0 && len(h.app.paragraph_indents) == 0 && len(h.app.paragraph_tab_stops) == 0 && len(h.text_edit.typing_styles) == 0 && len(h.app.wrap_text_targets) == 0 && len(h.text_families) == 0 && len(h.frame.text_links) == 0 && len(h.frame.inline_images) == 0 {
+	if len(h.app.styled_texts) == 0 && len(h.app.paragraph_indents) == 0 && len(h.app.paragraph_tab_stops) == 0 && len(h.app.paragraph_spacings) == 0 && len(h.text_edit.typing_styles) == 0 && len(h.app.wrap_text_targets) == 0 && len(h.text_families) == 0 && len(h.frame.text_links) == 0 && len(h.frame.inline_images) == 0 {
 		clear(&h.inline_text.styled_index)
 		paragraph_cache_clear(&h.font.paragraph_cache)
 		return true
@@ -145,6 +147,24 @@ host_resolve_styled_texts :: proc(h: ^Host) -> bool {
 		}
 	}
 	h.frame.paragraph_indents = h.paragraph_indents[:]
+
+	// Line and paragraph spacing (#323): validated like indents.
+	for e in h.app.paragraph_spacings {
+		if !dagda.paragraph_spacing_valid(e) {
+			continue
+		}
+		el, found := dagda.find(h.frame, e.id)
+		if !found || el.kind != .Label || el.window_overlay || e.paragraph >= text_edit_line_count(el.text) {
+			continue
+		}
+		prev_len := len(h.paragraph_spacings)
+		count, alloc_err := append(&h.paragraph_spacings, e)
+		if alloc_err != nil || count != 1 || len(h.paragraph_spacings) != prev_len + 1 {
+			clear(&h.paragraph_spacings)
+			return false
+		}
+	}
+	h.frame.paragraph_spacings = h.paragraph_spacings[:]
 
 	// Paragraph tab stops (#263 part 2): validated like indents. Stop
 	// slices are materialized only after every append finishes, so a
@@ -347,9 +367,12 @@ host_resolve_styled_texts :: proc(h: ^Host) -> bool {
 	// styled entry still needs the styled layout: synthesize an empty entry
 	// for it (spans stay empty, so all existing has_styled gating applies
 	// unchanged).
-	synth_ids := make([dynamic]dagda.Object_Id, 0, len(h.paragraph_indents) + len(h.paragraph_tabs) + len(h.frame.text_links) + len(h.frame.inline_images), context.temp_allocator)
+	synth_ids := make([dynamic]dagda.Object_Id, 0, len(h.paragraph_indents) + len(h.paragraph_tabs) + len(h.paragraph_spacings) + len(h.frame.text_links) + len(h.frame.inline_images), context.temp_allocator)
 	defer delete(synth_ids)
 	for e in h.paragraph_indents {
+		append(&synth_ids, e.id)
+	}
+	for e in h.paragraph_spacings {
 		append(&synth_ids, e.id)
 	}
 	for e in h.paragraph_tabs {
@@ -441,6 +464,9 @@ Styled_Run :: struct {
 	image_id:          u64,
 	image_w:           f32,
 	image_h:           f32,
+	// A justified space (#323): width is wider than the shaped advance, and
+	// styled_run_line stretches the cluster over it.
+	stretched:         bool,
 }
 
 @(private = "package")
@@ -518,7 +544,11 @@ styled_run_line :: proc(font: ^Font, line: Styled_Line, run: Styled_Run) -> ^Sha
 	if run.is_image || len(line.display) == 0 || run.disp_end <= run.disp_start {
 		return nil
 	}
-	return shape_line_range(font, line.display, run.disp_start, run.disp_end, run.px, run.style)
+	sl := shape_line_range(font, line.display, run.disp_start, run.disp_end, run.px, run.style)
+	if run.stretched && sl != nil && run.width > sl.width {
+		return shaped_line_stretched(font, sl, run.width)
+	}
+	return sl
 }
 
 // styled_line_bidi lays out the runs [run_start:] of one line bidirectionally:
@@ -984,13 +1014,202 @@ styled_layout_preedit_extent :: proc(layout: ^Styled_Text_Layout, font: ^Font, s
 	return
 }
 
-// styled_emit_line places one visual line at cur_y with its paragraph's
-// alignment and appends it to the layout.
+// justify_gap reports whether cluster is a space that justification widens
+// (#323): an ordinary or ideographic space, never a tab or a no-break space.
 @(private = "file")
-styled_emit_line :: proc(layout: ^Styled_Text_Layout, line: Styled_Line, align: dagda.Label_H_Align, view_w: f32, cur_y: ^f32, start_indent: f32 = 0, rtl: bool = false) {
+justify_gap :: proc(cluster: string) -> bool {
+	if len(cluster) == 0 {
+		return false
+	}
+	r := utf8.rune_at_pos(cluster, 0)
+	return r != '\t' && !nonbreaking_space(r) && unicode.is_space(r)
+}
+
+// styled_justify_line stretches the visual line held by layout.runs
+// [run_start:] to box_w (#323): each widenable space before the line's
+// trailing whitespace becomes a piece of its own (Styled_Run.stretched),
+// the free space is shared equally among those pieces, and the pieces are
+// placed again in visual order. Trailing whitespace keeps its width and
+// hangs past the box edge, as on any wrapped line. Returns the new width,
+// or ok=false (layout unchanged) when the line has no space to widen,
+// already fills the box, or memory runs out.
+@(private = "file")
+styled_justify_line :: proc(layout: ^Styled_Text_Layout, font: ^Font, display: string, run_start: int, box_w: f32) -> (width: f32, ok: bool) {
+	runs := layout.runs[run_start:]
+	if len(runs) == 0 || len(display) == 0 {
+		return 0, false
+	}
+	// Where the line's trailing whitespace starts, in display bytes.
+	line_to := 0
+	for run in runs {
+		line_to = max(line_to, run.disp_end)
+	}
+	content_end := line_to
+	for content_end > 0 {
+		r, size := utf8.decode_last_rune_in_string(display[:content_end])
+		if !unicode.is_space(r) || size <= 0 {
+			break
+		}
+		content_end -= size
+	}
+	pieces, e1 := make([dynamic]Styled_Run, 0, len(runs) * 2 + 4, context.temp_allocator)
+	parent, e2 := make([dynamic]int, 0, len(runs) * 2 + 4, context.temp_allocator)
+	defer {
+		delete(pieces)
+		delete(parent)
+	}
+	if e1 != nil || e2 != nil {
+		return 0, false
+	}
+	gaps := 0
+	for run, ri in runs {
+		if run.is_image || run.is_preedit || run.disp_end <= run.disp_start {
+			if _, err := append(&pieces, run); err != nil { return 0, false }
+			if _, err := append(&parent, ri); err != nil { return 0, false }
+			continue
+		}
+		piece := run
+		it := utf8.decode_grapheme_iterator_make(display[run.disp_start:run.disp_end])
+		for {
+			cluster, g, more := utf8.decode_grapheme_iterate(&it)
+			if !more {
+				break
+			}
+			at := run.disp_start + g.byte_index
+			if at >= content_end || !justify_gap(cluster) {
+				continue
+			}
+			// Cut [piece.disp_start, at) and the space [at, at+len) off.
+			if at > piece.disp_start {
+				cut := piece
+				cut.disp_end = at
+				cut.byte_end = cut.byte_start + (at - cut.disp_start)
+				if _, err := append(&pieces, cut); err != nil { return 0, false }
+				if _, err := append(&parent, ri); err != nil { return 0, false }
+				piece.byte_start = cut.byte_end
+				piece.disp_start = at
+			}
+			gap := piece
+			gap.disp_end = at + len(cluster)
+			gap.byte_end = gap.byte_start + len(cluster)
+			gap.stretched = true
+			if _, err := append(&pieces, gap); err != nil { return 0, false }
+			if _, err := append(&parent, ri); err != nil { return 0, false }
+			gaps += 1
+			piece.byte_start = gap.byte_end
+			piece.disp_start = gap.disp_end
+		}
+		// Trailing whitespace is a piece of its own, outside the content
+		// that fills the box, so it hangs past the line's end edge: right
+		// of an LTR line, left of an RTL one.
+		if piece.disp_start < content_end && content_end < piece.disp_end {
+			cut := piece
+			cut.disp_end = content_end
+			cut.byte_end = cut.byte_start + (content_end - cut.disp_start)
+			if _, err := append(&pieces, cut); err != nil { return 0, false }
+			if _, err := append(&parent, ri); err != nil { return 0, false }
+			piece.byte_start = cut.byte_end
+			piece.disp_start = content_end
+		}
+		if piece.disp_end > piece.disp_start {
+			if _, err := append(&pieces, piece); err != nil { return 0, false }
+			if _, err := append(&parent, ri); err != nil { return 0, false }
+		}
+	}
+	if gaps == 0 {
+		return 0, false
+	}
+	// Each split piece's own shaped width; the content is everything before
+	// the trailing whitespace.
+	content_w: f32 = 0
+	for &pc, i in pieces {
+		r := runs[parent[i]]
+		if !pc.is_image && !pc.is_preedit && (pc.disp_start != r.disp_start || pc.disp_end != r.disp_end) {
+			if sl := shape_line_range(font, display, pc.disp_start, pc.disp_end, pc.px, pc.style); sl != nil {
+				pc.width = sl.width
+			} else {
+				return 0, false
+			}
+		}
+		if pc.disp_start < content_end || pc.is_image || pc.is_preedit {
+			content_w += pc.width
+		}
+	}
+	extra := box_w - content_w
+	if extra <= 0.01 {
+		return 0, false
+	}
+	per := extra / f32(gaps)
+	for &pc in pieces {
+		if pc.stretched {
+			pc.width += per
+		}
+	}
+	// Visual order: the line's runs left to right (by x), and within a run
+	// its pieces in logical order, reversed in a right-to-left run.
+	order, e3 := make([]int, len(runs), context.temp_allocator)
+	defer delete(order, context.temp_allocator)
+	if e3 != nil {
+		return 0, false
+	}
+	for i in 0 ..< len(runs) {
+		order[i] = i
+	}
+	for i in 1 ..< len(order) {
+		for j := i; j > 0 && runs[order[j - 1]].x > runs[order[j]].x; j -= 1 {
+			order[j - 1], order[j] = order[j], order[j - 1]
+		}
+	}
+	pen: f32 = 0
+	for ri in order {
+		first, last := -1, -1
+		for p, i in parent {
+			if p == ri {
+				if first < 0 { first = i }
+				last = i
+			}
+		}
+		if first < 0 {
+			continue
+		}
+		if runs[ri].level % 2 == 1 {
+			for i := last; i >= first; i -= 1 {
+				pieces[i].x = pen
+				pen += pieces[i].width
+			}
+		} else {
+			for i in first ..= last {
+				pieces[i].x = pen
+				pen += pieces[i].width
+			}
+		}
+	}
+	if err := reserve(&layout.runs, run_start + len(pieces)); err != nil || cap(layout.runs) < run_start + len(pieces) {
+		return 0, false
+	}
+	resize(&layout.runs, run_start + len(pieces))
+	copy(layout.runs[run_start:], pieces[:])
+	return pen, true
+}
+
+// styled_emit_line places one visual line at cur_y with its paragraph's
+// alignment and appends it to the layout. line_spacing (#323) is the
+// paragraph's multiple of the line height: the extra (or, below 1, the
+// missing) space goes above the line's text, so line.y stays the top of the
+// glyph box that caret, selection and hit-testing use. The text's first line
+// never moves above the top of the text area.
+@(private = "file")
+styled_emit_line :: proc(layout: ^Styled_Text_Layout, line: Styled_Line, align: dagda.Label_H_Align, view_w: f32, cur_y: ^f32, start_indent: f32 = 0, rtl: bool = false, line_spacing: f32 = 1) {
 	ln := line
-	ln.y = cur_y^
 	ln.height = math.ceil(ln.max_px * 1.35)
+	if line_spacing != 1 {
+		lead := math.round(ln.height * (line_spacing - 1))
+		if len(layout.lines) == 0 {
+			lead = max(lead, -cur_y^)
+		}
+		cur_y^ += lead
+	}
+	ln.y = cur_y^
 	// The indent consumes inline-start space: from the left in an LTR
 	// paragraph, mirrored to the right in an RTL one. Alignment stays
 	// physical inside the remaining box, as before.
@@ -1000,6 +1219,10 @@ styled_emit_line :: proc(layout: ^Styled_Text_Layout, line: Styled_Line, align: 
 	case .Left:   ln.origin_x = box_x
 	case .Center: ln.origin_x = box_x + (box_w - ln.width) * 0.5
 	case .Right:  ln.origin_x = box_x + box_w - ln.width
+	case .Justify:
+		// A justified line fills the box (styled_justify_line); the last
+		// line, and one with no space to widen, sits at the start edge.
+		ln.origin_x = rtl ? box_x + box_w - ln.width : box_x
 	}
 	append(&layout.lines, ln)
 	if ln.origin_x < layout.min_x {
@@ -1224,6 +1447,7 @@ styled_resolve_byte_style :: proc(
 	px := base_px
 	col := base_color
 	has_color := false
+	tracking: f32 = 0
 	for span in spans {
 		// A background-only span (#291) leaves glyphs as they are: its
 		// edges are not style boundaries, so find highlights add no work to
@@ -1250,6 +1474,9 @@ styled_resolve_byte_style :: proc(
 			if name, ok := dagda.text_style_font_family(span.style); ok && font != nil {
 				family = font_family_index(font, name)
 			}
+			if ls, ok := dagda.text_style_letter_spacing(span.style); ok {
+				tracking = ls * canvas_scale
+			}
 		}
 	}
 	if len(links) > 0 {
@@ -1257,12 +1484,12 @@ styled_resolve_byte_style :: proc(
 			links, element_id, offset, canvas_scale, font,
 			has_hovered_link, hovered_action_id,
 			&bold, &italic, &underline, &strikethrough,
-			&px, &col, &has_color, &family, &next_change,
+			&px, &col, &has_color, &family, &next_change, &tracking,
 		)
 	}
 	return {
 		px            = px,
-		style         = {style = styled_run_face(font, bold, italic, base_weight), family = family},
+		style         = {style = styled_run_face(font, bold, italic, base_weight), family = family, tracking = tracking},
 		underline     = underline,
 		color         = col,
 		has_color     = has_color,
@@ -1330,6 +1557,7 @@ styled_resolve_insertion_style :: proc(
 		}
 		if ul, ok := ts.underline.?; ok { res.underline = ul }
 		if st, ok := ts.strikethrough.?; ok { res.strikethrough = st }
+		if ls, ok := dagda.text_style_letter_spacing(ts); ok { res.style.tracking = ls * canvas_scale }
 		if sz, ok := dagda.text_style_font_size(ts); ok {
 			res.px = max(sz * canvas_scale, 1)
 		}
@@ -1566,7 +1794,7 @@ styled_text_layout_build :: proc(
 		view_w = explicit_view_w
 	}
 	base_px := default_px > 0 ? default_px : layout_base_px
-	if default_px > 0 && default_valign == .Top {
+	if default_px > 0 && (default_valign == .Top || default_valign == .Bottom) {
 		text_scale := frame_text_scale(frame, zoomed)
 		pad_y := max(12 * text_scale, zoomed ? 3 : 8)
 		box := (zoomed && frame.has_zoom) ? bounds : text_edit_visible_rect(frame, bounds, zoomed)
@@ -1747,6 +1975,10 @@ styled_text_layout_build :: proc(
 				}
 			}
 			defer delete(logical, context.temp_allocator)
+			// Line and paragraph spacing (#323): points scale like span font
+			// sizes, rounded to whole layout pixels so baselines stay sharp.
+			para_ls, para_before, para_after, _ := dagda.paragraph_spacing_of(frame, styled.id, line_idx)
+			cur_y += math.round(para_before * canvas_scale)
 			if len(breaks) == 0 {
 				para_level: u8
 				pen_x, para_level = styled_line_bidi(&layout, font, display, run_start, line_start, pre_at, len(preedit), layout.sel_end, has_pre, pen_x)
@@ -1764,7 +1996,7 @@ styled_text_layout_build :: proc(
 					width       = pen_x,
 					has_preedit = has_pre,
 					display     = display,
-				}, dagda.styled_text_align_of(styled, line_idx, default_align), view_w, &cur_y, ind_first, para_level == 1)
+				}, dagda.styled_text_align_of(styled, line_idx, default_align), view_w, &cur_y, ind_first, para_level == 1, para_ls)
 			} else {
 				resize(&layout.runs, run_start)
 				align := dagda.styled_text_align_of(styled, line_idx, default_align)
@@ -1812,6 +2044,10 @@ styled_text_layout_build :: proc(
 					w, seg_para := styled_line_bidi(&layout, font, display, seg_run_start, line_start, pre_at, len(preedit), layout.sel_end, has_pre, seg_w, seg_from, seg_to)
 					if has_tabs {
 						w = styled_apply_tabs(&layout, font, seg_run_start, len(layout.runs), tabs_for_para, canvas_scale, seg_para == 1, view_w, k == 0 ? ind_first : ind_rest)
+					} else if align == .Justify && !last {
+						if jw, justified := styled_justify_line(&layout, font, display, seg_run_start, max(view_w - (k == 0 ? ind_first : ind_rest), 0)); justified {
+							w = jw
+						}
 					}
 					styled_emit_line(&layout, Styled_Line{
 						paragraph   = line_idx,
@@ -1825,10 +2061,11 @@ styled_text_layout_build :: proc(
 						has_preedit = seg_pre,
 						display     = display,
 						soft_end    = !last,
-					}, align, view_w, &cur_y, k == 0 ? ind_first : ind_rest, seg_para == 1)
+					}, align, view_w, &cur_y, k == 0 ? ind_first : ind_rest, seg_para == 1, para_ls)
 					seg_from = seg_to
 				}
 			}
+			cur_y += math.round(para_after * canvas_scale)
 		}
 
 		if rel_nl < 0 {
@@ -1838,6 +2075,22 @@ styled_text_layout_build :: proc(
 		line_idx += 1
 	}
 	layout.total_height = cur_y
+	// Bottom anchoring (#323): the last line's box ends at the bottom
+	// padding. A label overflows above; an editable rich field
+	// (Field_Style.valign, which also offers .Middle) anchors only while its
+	// text fits, so it scrolls from the top as before once it does not.
+	if default_valign == .Bottom && len(layout.lines) > 0 {
+		layout.first_line_y = first_y + view_h - layout.total_height
+	} else if default_valign == .Top && default_px == 0 && len(layout.lines) > 0 && len(frame.field_styles) > 0 {
+		if fs, has_fs := dagda.field_style_of(frame, styled.id); has_fs {
+			if anchor, has_anchor := fs.valign.?; has_anchor && anchor != .Top && layout.total_height <= view_h {
+				if _, rich := dagda.styled_text_of(frame, styled.id); rich {
+					free := view_h - layout.total_height
+					layout.first_line_y = first_y + (anchor == .Bottom ? free : math.round(free * 0.5))
+				}
+			}
+		}
+	}
 	if default_valign == .Middle && len(layout.lines) > 0 {
 		last := layout.lines[len(layout.lines) - 1]
 		block_h := layout.total_height - (last.height - last.max_px)

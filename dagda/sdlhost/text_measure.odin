@@ -229,6 +229,7 @@ measure_via_styled_layout :: proc(
 	valid_indents: []dagda.Paragraph_Indent,
 	valid_tabs: []dagda.Paragraph_Tabs,
 	weight := dagda.Font_Weight.Regular,
+	valid_spacings: []dagda.Paragraph_Spacing = nil,
 ) -> Text_Metrics {
 	wrap := max_width > 0
 	wrap_ids := [1]dagda.Object_Id{id}
@@ -236,6 +237,7 @@ measure_via_styled_layout :: proc(
 	frame := dagda.Frame{
 		paragraph_indents = valid_indents,
 		paragraph_tabs    = valid_tabs,
+		paragraph_spacings = valid_spacings,
 		text_families     = len(font_family) > 0 ? fam_entries[:] : nil,
 		wrap_text_targets = wrap ? wrap_ids[:] : nil,
 	}
@@ -395,7 +397,8 @@ measure_text_with_font :: proc(
 }
 
 // measure_styled_text_with_font measures styled text (inline spans, paragraph
-// indents, optional tab stops, and optional wrapping at max_width) using font,
+// indents, optional tab stops, optional line and paragraph spacing, and
+// optional wrapping at max_width) using font,
 // returning size, visual line count, and first-line baseline in logical points.
 //
 // Invalid spans, indents, or tabs are ignored deterministically just as
@@ -415,6 +418,7 @@ measure_styled_text_with_font :: proc(
 	font_family: string = "",
 	tabs: []dagda.Paragraph_Tabs = nil,
 	weight := dagda.Font_Weight.Regular,
+	spacings: []dagda.Paragraph_Spacing = nil,
 ) -> (metrics: Text_Metrics, ok: bool) {
 	if font == nil || !font.loaded || !measure_valid_font_size(font_size) {
 		return {}, false
@@ -423,8 +427,8 @@ measure_styled_text_with_font :: proc(
 	fam_trimmed := dagda.text_family_trim(font_family)
 	family := len(fam_trimmed) > 0 ? font_family_index(font, fam_trimmed) : u8(0)
 
-	// Fast path: no spans, indents, or tabs at all -> share the plain cache.
-	if len(styled.spans) == 0 && len(indents) == 0 && len(tabs) == 0 {
+	// Fast path: no spans, indents, tabs or spacing at all -> share the plain cache.
+	if len(styled.spans) == 0 && len(indents) == 0 && len(tabs) == 0 && len(spacings) == 0 {
 		return measure_text_metrics_with_font(font, text, font_size, mw, fam_trimmed, weight)
 	}
 
@@ -460,6 +464,10 @@ measure_styled_text_with_font :: proc(
 			flags |= 1 << 8
 			measure_hash_u64(&h, u64(font_family_index(font, fam_name)))
 		}
+		if ls, has := dagda.text_style_letter_spacing(san); has {
+			flags |= 1 << 9
+			measure_hash_u64(&h, u64(measure_f32_bits(ls)))
+		}
 		measure_hash_u64(&h, flags)
 	}
 	measure_hash_u64(&h, 0x1111_2222_3333_4444)
@@ -494,7 +502,21 @@ measure_styled_text_with_font :: proc(
 		}
 	}
 
-	if valid_span_count == 0 && valid_indent_count == 0 && valid_tab_count == 0 {
+	measure_hash_u64(&h, 0x9999_aaaa_bbbb_cccc)
+	valid_spacing_count := 0
+	for e in spacings {
+		if e.id != styled.id || !dagda.paragraph_spacing_valid(e) {
+			continue
+		}
+		valid_spacing_count += 1
+		measure_hash_u64(&h, 4)
+		measure_hash_u64(&h, u64(e.paragraph))
+		measure_hash_u64(&h, u64(measure_f32_bits(e.line_spacing)))
+		measure_hash_u64(&h, u64(measure_f32_bits(e.space_before)))
+		measure_hash_u64(&h, u64(measure_f32_bits(e.space_after)))
+	}
+
+	if valid_span_count == 0 && valid_indent_count == 0 && valid_tab_count == 0 && valid_spacing_count == 0 {
 		return measure_text_metrics_with_font(font, text, font_size, mw, fam_trimmed, weight)
 	}
 
@@ -520,10 +542,20 @@ measure_styled_text_with_font :: proc(
 	valid_spans: [dynamic]dagda.Text_Style_Span
 	valid_indents: [dynamic]dagda.Paragraph_Indent
 	valid_tabs: [dynamic]dagda.Paragraph_Tabs
+	valid_spacings: [dynamic]dagda.Paragraph_Spacing
 	defer {
 		delete(valid_spans)
 		delete(valid_indents)
 		delete(valid_tabs)
+		delete(valid_spacings)
+	}
+	if valid_spacing_count > 0 {
+		valid_spacings = make([dynamic]dagda.Paragraph_Spacing, 0, valid_spacing_count, context.temp_allocator)
+		for e in spacings {
+			if e.id == styled.id && dagda.paragraph_spacing_valid(e) {
+				append(&valid_spacings, e)
+			}
+		}
 	}
 	if valid_span_count > 0 {
 		valid_spans = make([dynamic]dagda.Text_Style_Span, 0, valid_span_count, context.temp_allocator)
@@ -567,6 +599,7 @@ measure_styled_text_with_font :: proc(
 		valid_indents[:],
 		valid_tabs[:],
 		weight,
+		valid_spacings[:],
 	)
 	measure_styled_cache_put(font, key, result)
 	return result, true
@@ -608,7 +641,8 @@ measure_text_metrics :: proc(
 }
 
 // measure_styled_text measures styled text (inline spans, paragraph indents,
-// optional tab stops, and optional wrapping at max_width) using the active
+// optional tab stops, optional line and paragraph spacing (#323), and
+// optional wrapping at max_width) using the active
 // host window's font inside an App.view or App.canvas builder.
 //
 // Host-thread only; returns ({}, false) outside a builder.
@@ -621,10 +655,11 @@ measure_styled_text :: proc(
 	font_family: string = "",
 	tabs: []dagda.Paragraph_Tabs = nil,
 	weight := dagda.Font_Weight.Regular,
+	spacings: []dagda.Paragraph_Spacing = nil,
 ) -> (metrics: Text_Metrics, ok: bool) {
 	if !dispatch_in_builder || dispatch_host == nil {
 		return {}, false
 	}
 	dispatch_host.font.registered = dispatch_host.app.font_families
-	return measure_styled_text_with_font(&dispatch_host.font, text, font_size, styled, indents, max_width, font_family, tabs, weight)
+	return measure_styled_text_with_font(&dispatch_host.font, text, font_size, styled, indents, max_width, font_family, tabs, weight, spacings)
 }

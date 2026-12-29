@@ -31,6 +31,15 @@ Field_Box :: enum u8 {
 //                  default focus rectangle) so apps can place an editable
 //                  field inside their own rounded container while the caret,
 //                  selection highlight, and IME preedit still indicate focus.
+//   valign         (#323) nil or .Top keeps text at the top padding; .Middle
+//                  centres the text block and .Bottom sits it on the bottom
+//                  padding, as a slide's text box anchors. It applies to
+//                  fields laid out as rich text (an App.styled_texts entry,
+//                  which may have no spans, wrapping, links, inline images,
+//                  paragraph settings or a text family), while the text
+//                  fits; text taller than the field starts at the top and
+//                  scrolls as before. Other fields keep .Top. Caret, selection, hit-testing, IME
+//                  and accessibility bounds follow the anchored text.
 //
 // Field padding does not scale with font_size: horizontal padding stays at 16
 // logical points and multiline vertical padding at 12 logical points (clamped
@@ -48,6 +57,8 @@ Field_Style :: struct {
 	box:           Maybe(Field_Box),
 	// Corner curve style (#441), appended last.
 	corner_style:  Corner_Style,
+	// Vertical anchoring of rich text (#323), appended last.
+	valign:        Maybe(Label_V_Align),
 }
 
 // field_style_font_size returns the explicit font size when it is a positive
@@ -75,7 +86,8 @@ field_style_is_set :: proc "contextless" (s: Field_Style) -> bool {
 	_, has_size := field_style_font_size(s)
 	_, has_radius := field_style_corner_radius(s)
 	_, has_box := s.box.?
-	return has_size || has_radius || has_box || s.corner_style != .Circular
+	_, has_valign := s.valign.?
+	return has_size || has_radius || has_box || s.corner_style != .Circular || has_valign
 }
 
 // field_style_sanitize drops an invalid font_size or corner_radius, leaving it
