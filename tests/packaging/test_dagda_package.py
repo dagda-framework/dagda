@@ -538,6 +538,24 @@ class StaticNoticeTests(unittest.TestCase):
                              ["Dagda", "Odin core, base and runtime packages", "Unicode-3.0", "My app's parser"])
             self.assertEqual(got[1].file, repo / ".tools" / "odin-dev-test" / "LICENSE")
 
+    def test_optional_pdfium_notices_are_not_bundled_by_default(self):
+        with tempfile.TemporaryDirectory() as t:
+            repo = self.fake_repo(Path(t))
+            (repo / "LICENSES" / "pdfium").mkdir()
+            (repo / "LICENSES" / "pdfium" / "pdfium-BSD-3-Clause.txt").write_text("BSD-3-Clause")
+            got = notices.static_notices([], repo)
+            self.assertFalse(any("pdfium" in n.component.lower() or "pdfium" in str(n.file).lower() for n in got), got)
+
+        pdfium_dir = ROOT / "LICENSES" / "pdfium"
+        for name in ("pdfium-BSD-3-Clause.txt", "pdfium-binaries-MIT.txt", "THIRD-PARTY-NOTICES.txt"):
+            self.assertTrue((pdfium_dir / name).is_file(), name)
+        if (ROOT / ".tools").exists():
+            got_real = notices.static_notices([], ROOT)
+            self.assertFalse(
+                any("pdfium" in n.component.lower() or "pdfium" in str(n.file).lower() for n in got_real),
+                got_real,
+            )
+
     def test_missing_odin_license_is_an_error(self):
         with tempfile.TemporaryDirectory() as t:
             repo = self.fake_repo(Path(t))

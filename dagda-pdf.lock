@@ -1,0 +1,33 @@
+{
+  "format": 1,
+  "platforms": {
+    "linux-amd64": {
+      "version": "chromium-8244",
+      "release": "chromium/8244",
+      "platform": "linux-amd64",
+      "url": "https://github.com/bblanchon/pdfium-binaries/releases/download/chromium/8244/pdfium-linux-x64.tgz",
+      "sha256": "ad5d71bf468039425f6022ddcb1e4e30059dba4f5b72c65a22cd1f9b4d9aff44"
+    },
+    "macos-arm64": {
+      "version": "chromium-8244",
+      "release": "chromium/8244",
+      "platform": "macos-arm64",
+      "url": "https://github.com/bblanchon/pdfium-binaries/releases/download/chromium/8244/pdfium-mac-arm64.tgz",
+      "sha256": "507d694c4da611fd9209459644ec85742db0f134baed0fd547f349fa55b334e7"
+    },
+    "windows-amd64": {
+      "version": "chromium-8244",
+      "release": "chromium/8244",
+      "platform": "windows-amd64",
+      "url": "https://github.com/bblanchon/pdfium-binaries/releases/download/chromium/8244/pdfium-win-x64.tgz",
+      "sha256": "10b05c6add7e0cdc5d675321b794215356c3ec48bff410c673d62a83538b798b"
+    },
+    "windows-arm64": {
+      "version": "chromium-8244",
+      "release": "chromium/8244",
+      "platform": "windows-arm64",
+      "url": "https://github.com/bblanchon/pdfium-binaries/releases/download/chromium/8244/pdfium-win-arm64.tgz",
+      "sha256": "37347f9f655fcf70ffcd2c90c1c09a929d6749c46fb6d371363f1aa82eca0a42"
+    }
+  }
+}

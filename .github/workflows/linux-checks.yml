@@ -890,6 +890,9 @@ jobs:
       - name: Install SDL3, FreeType, fonts, the Odin compiler and dagda-client
         uses: ./.github/actions/linux-setup
 
+      - name: Install the pinned PDFium library (#521)
+        run: bash scripts/setup-pdfium.sh
+
       - name: Link a js_wasm32 consumer of Dagda core
         run: |
           ./scripts/odin.sh build tests/js-wasm32-consumer -collection:dagda=. -target:js_wasm32 -out:"$RUNNER_TEMP/dagda-consumer.wasm"
@@ -917,6 +920,11 @@ jobs:
           ./scripts/odin.sh test dagda/driver -collection:dagda=. -define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true
           # App updates (#353): manifest, signature, versions, the worker and the AppImage install.
           ./scripts/odin.sh test dagda/update -collection:dagda=. -define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true
+          # PDF helper wire protocol (#521): framing, limits, and cross-target check.
+          ./scripts/odin.sh test dagda/pdf/proto -collection:dagda=. -define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true
+          ./scripts/odin.sh check dagda/pdf/proto -no-entry-point -collection:dagda=. -target:darwin_arm64
+          ./scripts/odin.sh check dagda/pdf/proto -no-entry-point -collection:dagda=. -target:windows_amd64
+          ./scripts/odin.sh check dagda/pdf/proto -no-entry-point -collection:dagda=. -target:js_wasm32
           # Windows installer engine (#426): payload, archive, planning, CLI aliases, and Windows type-check.
           ./scripts/odin.sh test dagda/installer -collection:dagda=. -define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true
           ./scripts/odin.sh check dagda/installer -no-entry-point -collection:dagda=. -target:windows_amd64
@@ -1467,6 +1475,9 @@ jobs:
           ./scripts/odin.sh version
           echo "compiler: $(./scripts/odin.sh version)"
 
+      - name: Install the pinned PDFium library (#521)
+        run: bash scripts/setup-pdfium.sh
+
       # Start from a plain Latin layout whatever the previous job on this
       # machine left selected (see the IME probe job below).
       - name: Select the ABC keyboard layout
@@ -1499,6 +1510,7 @@ jobs:
           ./scripts/odin.sh test dagda -collection:dagda=.
           ./scripts/odin.sh test dagda/driver -collection:dagda=. -define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true
           ./scripts/odin.sh test dagda/update -collection:dagda=. -define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true
+          ./scripts/odin.sh test dagda/pdf/proto -collection:dagda=. -define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true
           ./scripts/odin.sh test dagda/controls -collection:dagda=. -define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true
           ./scripts/odin.sh test dagda/sdlhost -collection:dagda=.
           # The in-window inspector's tests (#184), in a development build.
@@ -1792,9 +1804,17 @@ jobs:
           & ./scripts/setup-odin.ps1
           & ./scripts/odin.ps1 version
 
+      - name: Install the pinned PDFium library (#521)
+        shell: pwsh
+        run: |
+          & ./scripts/setup-pdfium.ps1
+
       - name: Run the Dagda core unit suite
         shell: pwsh
-        run: '& ./scripts/odin.ps1 test dagda "-collection:dagda=."'
+        run: |
+          & ./scripts/odin.ps1 test dagda "-collection:dagda=."
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          & ./scripts/odin.ps1 test dagda/pdf/proto "-collection:dagda=." "-define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true"
 
       - name: Test Windows local driver transport
         shell: pwsh
