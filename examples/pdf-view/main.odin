@@ -38,8 +38,9 @@ ID_PAGE_COUNT :: dagda.Object_Id(6)
 ID_BACKDROP   :: dagda.Object_Id(7)
 ID_ERROR_BG   :: dagda.Object_Id(8)
 ID_ERROR_TEXT :: dagda.Object_Id(9)
-ID_SCROLL     :: dagda.Object_Id(10)
-PAGE_ID_BASE  :: dagda.Object_Id(1000) // page N (1-based) => PAGE_ID_BASE + N
+ID_SCROLL       :: dagda.Object_Id(10)
+PAGE_ID_BASE    :: dagda.Object_Id(1000)   // page N (1-based) => PAGE_ID_BASE + N
+PAGE_ERR_BASE   :: dagda.Object_Id(100000) // page N error label => PAGE_ERR_BASE + N
 
 COL_TOOLBAR_BG :: dagda.Color{246, 247, 249, 255}
 COL_TOOLBAR_LN :: dagda.Color{216, 221, 228, 255}
@@ -69,8 +70,11 @@ Page_Slot :: struct {
 	image_scale:    f32,
 	pending_req:    pdf.Request_Id,
 	pending_scale:  f32,
+	err:            pdf.Error,
 	visible:        bool,
 	doc_gen:        u64,
+	meta_buf:       [64]u8,
+	err_buf:        [256]u8,
 }
 
 State :: struct {
@@ -180,6 +184,7 @@ cancel_pending_renders :: proc(s: ^State) {
 			p.pending_req = 0
 			p.pending_scale = 0
 		}
+		p.err = .None
 	}
 }
 
@@ -232,11 +237,11 @@ on_page_rendered :: proc(req: pdf.Request_Id, width, height: u32, rgba: []u8, er
 	target.pending_req = 0
 	if err != .None {
 		pdf.free_pixels(rgba)
-		s.err = err
+		target.err = err
 		return
 	}
 
-	s.err = .None
+	target.err = .None
 	slot := target.image_slot
 	if slot < 0 {
 		slot = alloc_image_slot(s)
@@ -331,6 +336,13 @@ on_ready :: proc(user: rawptr, _: sdlhost.Rebuild_Handle) {
 	}
 }
 
+on_close_request :: proc(user: rawptr) -> bool {
+	s := (^State)(user)
+	clear_document(s)
+	pdf.shutdown()
+	return true
+}
+
 on_display_changed :: proc(user: rawptr, ev: sdlhost.Display_Event) -> bool {
 	s := (^State)(user)
 	if ev.has_info && ev.info.scale > 0 {
@@ -413,8 +425,22 @@ build_canvas :: proc(user: rawptr) -> dagda.Canvas {
 			visible := (py + ph) > vis_top && py < vis_bot
 			p.visible = visible
 
-			// Schedule render ONLY for currently visible pages when zoom or scale changed.
-			if visible && s.err == .None {
+			// Free off-screen page pixels and cancel off-screen pending renders
+			// immediately instead of holding bitmaps until all 256 slots fill.
+			if !visible {
+				if p.pending_req != 0 {
+					pdf.cancel(p.pending_req)
+					p.pending_req = 0
+					p.pending_scale = 0
+				}
+				if p.image_id != 0 {
+					clear_page_pixels(s, &p)
+				}
+			}
+
+			// Schedule render ONLY for currently visible pages without an active
+			// per-page error when zoom or display scale changed.
+			if visible && s.err == .None && p.err == .None {
 				need_render := p.image_id == 0 || abs(p.rendered_scale - target_scale) > 0.001
 				already_pending := p.pending_req != 0 && abs(p.pending_scale - target_scale) <= 0.001
 				if need_render && !already_pending {
@@ -424,24 +450,53 @@ build_canvas :: proc(user: rawptr) -> dagda.Canvas {
 					}
 					p.pending_scale = target_scale
 					p.pending_req = pdf.render(s.doc, i, target_scale, on_page_rendered, s)
+					if p.pending_req == 0 {
+						p.pending_scale = 0
+					}
 				}
 			}
 
 			page_id := PAGE_ID_BASE + dagda.Object_Id(i + 1)
+			page_meta: string
+			if p.image_id != 0 {
+				page_meta = fmt.bprintf(p.meta_buf[:], "page %d %dx%d @%.2fx", i + 1, p.width, p.height, p.rendered_scale)
+			} else if p.err != .None {
+				page_meta = fmt.bprintf(p.meta_buf[:], "page %d error:%s", i + 1, proto.error_name(p.err))
+			} else {
+				page_meta = fmt.bprintf(p.meta_buf[:], "page %d pending", i + 1)
+			}
+
 			append(&s.scroll_children, page_id)
 			append(&s.elements, dagda.Canvas_Element{
 				info   = {id = page_id, role = "pdf.page"},
 				kind   = p.image_id != 0 ? .Image : .Rectangle,
+				text   = page_meta,
 				bounds = {px, py, pw, ph},
 			})
 			append(&s.graphics, sdlhost.Graphic{
 				id           = page_id,
-				fill         = COL_PAGE_BG,
-				stroke       = COL_PAGE_EDGE,
+				fill         = p.err != .None ? COL_ERROR_BG : COL_PAGE_BG,
+				stroke       = p.err != .None ? COL_ERROR_EDGE : COL_PAGE_EDGE,
 				stroke_width = 1,
 				image_id     = p.image_id,
 				image_fit    = .Stretch,
 			})
+
+			if p.err != .None {
+				perr_id := PAGE_ERR_BASE + dagda.Object_Id(i + 1)
+				perr_text := error_message(p.err, p.err_buf[:])
+				append(&s.scroll_children, perr_id)
+				append(&s.elements, dagda.Canvas_Element{
+					info   = {id = perr_id, role = "pdf.error"},
+					kind   = .Label,
+					text   = perr_text,
+					bounds = {px + 12, py + 12, max(f32(60), pw - 24), min(f32(48), max(f32(28), ph - 24))},
+				})
+				append(&s.label_styles, dagda.Label_Style_Entry{
+					id    = perr_id,
+					style = {box = .None, color = COL_ERROR_TEXT, font_size = 13, align = .Center, valign = .Middle},
+				})
+			}
 
 			cur_y += ph + PAGE_GAP
 		}
@@ -623,6 +678,7 @@ main :: proc() {
 		user_data          = s,
 		canvas             = build_canvas,
 		on_ready           = on_ready,
+		on_close_request   = on_close_request,
 		on_display_changed = on_display_changed,
 		on_action          = on_action,
 		on_zoom            = on_zoom,

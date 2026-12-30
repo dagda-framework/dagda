@@ -40,6 +40,9 @@ jobs:
       - name: Install the pinned Odin compiler
         run: bash scripts/setup-odin.sh
 
+      - name: Install the pinned PDFium library (#521)
+        run: bash scripts/setup-pdfium.sh
+
       - name: Run the packager unit tests
         run: |
           python3 tests/packaging/test_dagda_package.py
@@ -73,6 +76,23 @@ jobs:
             --socket "$RUNNER_TEMP/fuse.sock" --capture-dir "$RUNNER_TEMP" \
             --loaded-libs 'for p in /proc/[0-9]*; do [ "$(cat $p/comm 2>/dev/null)" = counter ] && cat $p/maps; done; true' \
             --expect-lib-root /tmp/.mount_ \
+            -- "$appimage"
+
+      - name: Package and launch pdf-view with --with-pdf (#521)
+        env:
+          SDL_VIDEODRIVER: dummy
+          SDL_AUDIODRIVER: dummy
+          NO_AT_BRIDGE: "1"
+        run: |
+          ./scripts/odin.sh build examples/pdf-view -collection:dagda=. -o:speed -out:build/pdf-view
+          python3 scripts/dagda-package.py linux --manifest examples/pdf-view/package.json \
+            --binary build/pdf-view --out dist/linux-pdf --with-pdf
+          appimage=$(ls dist/linux-pdf/*.AppImage)
+          python3 tests/packaging/packaged_pdf_smoke.py \
+            --client build/dagda-client \
+            --fixture examples/pdf-view/tests/fixtures/sample.pdf \
+            --with-pdf-dir dist/linux-pdf/staging/pdf-view-0.5.0-linux-x86_64 \
+            --without-pdf-dir dist/linux/staging/counter-0.5.0-linux-x86_64 \
             -- "$appimage"
 
       - uses: actions/upload-artifact@v4
@@ -118,6 +138,9 @@ jobs:
       - name: Install the pinned Odin compiler
         run: bash scripts/setup-odin.sh
 
+      - name: Install the pinned PDFium library (#521)
+        run: bash scripts/setup-pdfium.sh
+
       - name: Run the packager unit tests with the system Python
         run: |
           /usr/bin/python3 tests/packaging/test_dagda_package.py
@@ -147,6 +170,21 @@ jobs:
 
       - name: Package, signed ad hoc
         run: /usr/bin/python3 scripts/dagda-package.py macos --manifest examples/counter/package.json --binary build/counter --out dist/macos-adhoc
+
+      - name: Package and launch pdf-view with --with-pdf on macOS (#521)
+        env:
+          SDL_VIDEODRIVER: dummy
+          SDL_AUDIODRIVER: dummy
+        run: |
+          ./scripts/odin.sh build examples/pdf-view -collection:dagda=. -o:speed -out:build/pdf-view
+          /usr/bin/python3 scripts/dagda-package.py macos --manifest examples/pdf-view/package.json \
+            --binary build/pdf-view --out dist/macos-pdf --with-pdf
+          python3 tests/packaging/packaged_pdf_smoke.py \
+            --client build/dagda-client \
+            --fixture examples/pdf-view/tests/fixtures/sample.pdf \
+            --with-pdf-dir "dist/macos-pdf/staging/Dagda PDF Viewer.app" \
+            --without-pdf-dir "dist/macos-adhoc/staging/Dagda Counter.app" \
+            -- "dist/macos-pdf/staging/Dagda PDF Viewer.app/Contents/MacOS/pdf-view"
 
       - name: Create a throwaway test signing identity (not a publisher credential)
         run: bash tests/packaging/macos_test_identity.sh "$RUNNER_TEMP/test-identity"
@@ -216,6 +254,10 @@ jobs:
         shell: pwsh
         run: '& ./scripts/setup-odin.ps1'
 
+      - name: Install the pinned PDFium library (#521)
+        shell: pwsh
+        run: '& ./scripts/setup-pdfium.ps1'
+
       - name: Cache vcpkg SDL3 and FreeType
         uses: actions/cache@v4
         with:
@@ -257,6 +299,25 @@ jobs:
           $PSNativeCommandUseErrorActionPreference = $true
           python scripts/dagda-package.py windows --setup-ui build/dagda-setup-ui.exe --manifest examples/counter/package.json --binary build/counter.exe `
             --dll-dir C:\vcpkg\installed\x64-windows\bin --out dist/windows-dagda-unsigned --update
+
+      - name: Package and launch pdf-view with --with-pdf on Windows (#521)
+        shell: pwsh
+        env:
+          SDL_VIDEODRIVER: dummy
+          SDL_AUDIODRIVER: dummy
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $PSNativeCommandUseErrorActionPreference = $true
+          $env:LIB = "C:\vcpkg\installed\x64-windows\lib;$env:LIB"
+          & ./scripts/odin.ps1 build examples/pdf-view "-collection:dagda=." -o:speed "-out:build/pdf-view.exe"
+          python scripts/dagda-package.py windows --setup-ui build/dagda-setup-ui.exe --manifest examples/pdf-view/package.json --binary build/pdf-view.exe `
+            --dll-dir C:\vcpkg\installed\x64-windows\bin --out dist/windows-pdf --with-pdf
+          python tests/packaging/packaged_pdf_smoke.py `
+            --client build/dagda-client.exe `
+            --fixture examples/pdf-view/tests/fixtures/sample.pdf `
+            --with-pdf-dir dist/windows-pdf/staging/pdf-view-0.5.0-windows-x64 `
+            --without-pdf-dir dist/windows-dagda-unsigned/staging/counter-0.5.0-windows-x64 `
+            -- dist/windows-pdf/staging/pdf-view-0.5.0-windows-x64/pdf-view.exe
 
       - name: Sign and verify an update release of the installer (#353)
         shell: pwsh

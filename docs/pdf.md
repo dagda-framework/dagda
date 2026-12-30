@@ -71,6 +71,10 @@ set_max_pixels :: proc(max_pixels: u64)
 - Follow the host-thread rule in `AGENTS.md`: call every `dagda/pdf` procedure
   from the host thread only. `Open_Callback` and `Render_Callback` always run
   on the host thread.
+- Call `open` and `render` from `on_ready` or later (while a Dagda window is
+  active). Both return `0` if called before the window is ready, during
+  shutdown, or on allocation failure; when `0` is returned, `done` will not be
+  called.
 - `open` and `render` never block the UI thread. They execute through
   `sdlhost.submit_task` / `sdlhost.cancel_task`.
 - `open` fetches document metadata (`Opened` + `Page_Info`) in one serialized
@@ -81,10 +85,16 @@ set_max_pixels :: proc(max_pixels: u64)
   shared task pool at a time**. A slow page render (up to the timeout) never
   starves other background tasks in the app.
 - Cancelling a queued request with `pdf.cancel(req)` drops it before it ever
-  reaches the helper. Cancelling an in-flight request suppresses its callback
-  and frees the rendered pixels automatically.
-- Call `pdf.shutdown()` before or after `sdlhost.run` returns to stop and reap
-  the helper process and release cached metadata.
+  reaches the helper. Cancelling an in-flight request interrupts helper pipe
+  I/O promptly (killing a stuck helper instead of waiting out the 10 s timeout),
+  suppresses its callback, and frees any rendered pixels automatically.
+- On POSIX, `dagda/pdf` suppresses `SIGPIPE` without altering the process-wide
+  signal disposition (`F_SETNOSIGPIPE` on macOS; worker-thread-local blocking
+  on Linux), so child processes launched by the app inherit the normal
+  `SIGPIPE` default.
+- Call `pdf.shutdown()` before `sdlhost.run` returns (for example, in
+  `on_close_request`) to stop and reap the helper process and release cached
+  metadata.
 
 ### Displaying rendered pages
 
@@ -121,22 +131,24 @@ Both `dagda/pdf` and the helper enforce the shared limits in
 | Per-request timeout (`DEFAULT_RENDER_TIMEOUT_MS`) | 10,000 ms (`set_timeout_ms` or `DAGDA_PDF_TIMEOUT_MS`) |
 
 Every byte from the helper is treated as untrusted. `width * height * 4` and
-frame lengths are verified before allocating pixel buffers. If a request times
-out or any protocol decode error occurs (truncation, oversized frame, unknown
-frame kind, mismatched request ID, or unexpected EOF), `dagda/pdf` immediately
-kills and reaps the helper process, marks documents opened on that helper dead,
-reports `.Timed_Out` or `.Helper_Crashed`, and spawns a fresh helper on the
-next `pdf.open`.
+frame lengths are verified before allocating pixel buffers. Before reusing a
+helper process, `dagda/pdf` checks that it is still alive; if it exited while
+idle, timed out, or produced any protocol decode error (truncation, oversized
+frame, unknown frame kind, mismatched request ID, or unexpected EOF),
+`dagda/pdf` kills and reaps the helper process, reports `.Timed_Out` or
+`.Helper_Crashed` for the failed request, and transparently spawns a fresh
+helper (reopening any previously opened `Doc` on demand) on the next `open` or
+`render`.
 
 ## Error codes
 
 | Code | Meaning |
 | --- | --- |
-| `Not_Found` | Input file does not exist or cannot be opened |
+| `Not_Found` | Input file does not exist, cannot be opened, or page index is out of range |
 | `Not_A_Pdf` | File is not a valid PDF document |
 | `Damaged` | PDF structure is corrupt or unreadable |
 | `Password_Required` | PDF is encrypted and requires a password |
-| `Unsupported` | Feature or page index is not supported |
+| `Unsupported` | Feature is not supported |
 | `Too_Large` | File size, page count, or rendered bitmap exceeds limits |
 | `Timed_Out` | Helper did not reply within the timeout (helper killed) |
 | `Helper_Crashed` | Helper exited unexpectedly or sent a malformed frame (helper killed) |

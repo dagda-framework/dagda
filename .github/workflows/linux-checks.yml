@@ -1000,13 +1000,6 @@ jobs:
           SDL_AUDIODRIVER: dummy
         run: ./scripts/odin.sh test dagda/sdlhost -collection:dagda=. -define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true -define:ODIN_TEST_NAMES=sdlhost.test_readonly_driver_inspect_does_not_rebuild_or_redraw
 
-      - name: Run the PDF viewer acceptance test on macOS (#521)
-        timeout-minutes: 5
-        env:
-          SDL_VIDEODRIVER: dummy
-          SDL_AUDIODRIVER: dummy
-        run: python3 examples/pdf-view/tests/e2e_pdf_view.py
-
       - name: Run the counter diagnostics logs/perf/prefer acceptance test (#169)
         timeout-minutes: 5
         env:
@@ -1897,6 +1890,16 @@ jobs:
           del ft_check.c ft_check.obj ft_check.exe
 
       # Controls link FreeType through sdlhost text measurement (data table, #410).
+      - name: Run the controls unit suite
+        shell: pwsh
+        env:
+          SDL_VIDEODRIVER: dummy
+          SDL_AUDIODRIVER: dummy
+        run: |
+          $env:LIB = "C:\vcpkg\installed\x64-windows\lib;$env:LIB"
+          $env:PATH = "C:\vcpkg\installed\x64-windows\bin;$env:PATH"
+          & ./scripts/odin.ps1 test dagda/controls "-collection:dagda=." "-define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true"
+
       - name: Run the PDF client unit suite and viewer acceptance test on Windows (#521)
         shell: pwsh
         timeout-minutes: 5
@@ -1912,16 +1915,6 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit 1 }
           python examples/pdf-view/tests/e2e_pdf_view.py
           if ($LASTEXITCODE -ne 0) { exit 1 }
-
-      - name: Run the controls unit suite
-        shell: pwsh
-        env:
-          SDL_VIDEODRIVER: dummy
-          SDL_AUDIODRIVER: dummy
-        run: |
-          $env:LIB = "C:\vcpkg\installed\x64-windows\lib;$env:LIB"
-          $env:PATH = "C:\vcpkg\installed\x64-windows\bin;$env:PATH"
-          & ./scripts/odin.ps1 test dagda/controls "-collection:dagda=." "-define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true"
 
       - name: Query the HWND of a hidden window and step an offscreen canvas (#173)
         shell: pwsh

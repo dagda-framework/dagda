@@ -209,6 +209,17 @@ test_pdf_open_render_close_and_cached_metadata :: proc(t: ^testing.T) {
 	testing.expect(t, drain_until(&pool, proc(p: rawptr) -> bool { return (^Open_Result)(p).called }, &nres))
 	testing.expect_value(t, nres.err, Error.Not_Found)
 
+	// Out-of-range page index returns Not_Found (not Unsupported).
+	oor_hi: Render_Result
+	_ = render(ores.doc, 99, 1.0, on_render_cb, &oor_hi)
+	testing.expect(t, drain_until(&pool, proc(p: rawptr) -> bool { return (^Render_Result)(p).called }, &oor_hi))
+	testing.expect_value(t, oor_hi.err, Error.Not_Found)
+
+	oor_lo: Render_Result
+	_ = render(ores.doc, -1, 1.0, on_render_cb, &oor_lo)
+	testing.expect(t, drain_until(&pool, proc(p: rawptr) -> bool { return (^Render_Result)(p).called }, &oor_lo))
+	testing.expect_value(t, oor_lo.err, Error.Not_Found)
+
 	close(ores.doc)
 	testing.expect_value(t, page_count(ores.doc), 0)
 	drain_idle(&pool)
@@ -345,11 +356,34 @@ test_pdf_crash_and_corrupt_frame_recovery :: proc(t: ^testing.T) {
 	// Helper must have been killed & reaped (never reused after decode error).
 	testing.expect(t, !helper_is_running(&g_client.helper), "helper must be killed after corrupt frame")
 
-	// Subsequent render on dead doc1 fails cleanly with Helper_Crashed.
+	// Subsequent render on doc1 transparently spawns a fresh helper, reopens
+	// doc1 from its cached path, and returns valid pixels.
 	rres2: Render_Result
 	_ = render(doc1, 0, 0.5, on_render_cb, &rres2)
 	testing.expect(t, drain_until(&pool, proc(p: rawptr) -> bool { return (^Render_Result)(p).called }, &rres2))
-	testing.expect_value(t, rres2.err, Error.Helper_Crashed)
+	defer free_pixels(rres2.rgba)
+	testing.expect_value(t, rres2.err, Error.None)
+	testing.expect_value(t, rres2.width, u32(200))
+	testing.expect_value(t, rres2.height, u32(150))
+
+	// Helper dies while idle: helper_is_alive detects the dead process before
+	// reusing it, spawns a fresh helper, reopens doc1, and renders cleanly.
+	sync.mutex_lock(&g_client.helper_mu)
+	gen_before_idle_death := g_client.helper.gen
+	helper_kill_externally_for_test(&g_client.helper)
+	sync.mutex_unlock(&g_client.helper_mu)
+
+	rres3: Render_Result
+	_ = render(doc1, 1, 0.5, on_render_cb, &rres3)
+	testing.expect(t, drain_until(&pool, proc(p: rawptr) -> bool { return (^Render_Result)(p).called }, &rres3))
+	defer free_pixels(rres3.rgba)
+	testing.expect_value(t, rres3.err, Error.None)
+	testing.expect_value(t, rres3.width, u32(150))
+	testing.expect_value(t, rres3.height, u32(225))
+	sync.mutex_lock(&g_client.helper_mu)
+	gen_after_idle_death := g_client.helper.gen
+	sync.mutex_unlock(&g_client.helper_mu)
+	testing.expect(t, gen_after_idle_death > gen_before_idle_death, "idle dead helper must be replaced")
 	close(doc1)
 
 	// Also test mid-reply crash/exit (Truncated).
@@ -446,4 +480,115 @@ test_pdf_shutdown_while_hung_in_flight :: proc(t: ^testing.T) {
 	elapsed := time.tick_since(start)
 	testing.expect(t, elapsed < 2 * time.Second, "shutdown must abort hung helper promptly")
 	testing.expect(t, !ores.called, "shutdown must drop undelivered callbacks")
+}
+
+@(test)
+test_pdf_submit_without_active_pool_returns_zero :: proc(t: ^testing.T) {
+	sync.mutex_guard(&test_serial_mu)
+	clear_stub_env()
+	defer clear_stub_env()
+
+	// No test_pool and no active sdlhost.run window: open must return 0
+	// immediately instead of returning a non-zero ID whose callback never runs.
+	set_task_pool_for_test(nil)
+	ores: Open_Result
+	req := open("examples/pdf-view/tests/fixtures/sample.pdf", on_open_cb, &ores)
+	testing.expect_value(t, req, Request_Id(0))
+	testing.expect(t, !ores.called)
+	shutdown()
+}
+
+@(test)
+test_pdf_cancel_in_flight_aborts_hung_render :: proc(t: ^testing.T) {
+	sync.mutex_guard(&test_serial_mu)
+	clear_stub_env()
+	defer clear_stub_env()
+
+	stub := get_stub_helper(t)
+	pool: sdlhost.Task_Pool
+	sdlhost.task_pool_init(&pool, 2)
+	defer {
+		shutdown()
+		sdlhost.task_pool_destroy(&pool)
+	}
+	set_task_pool_for_test(&pool)
+	set_helper_path_for_test(stub, true)
+	set_timeout_ms(10_000)
+
+	hang_flag := "build/pdf_test_cancel_hang_flag"
+	_ = os.make_directory("build")
+	_ = os.remove(hang_flag)
+	defer _ = os.remove(hang_flag)
+	_ = os.set_env("DAGDA_PDF_STUB_HANG_ONCE", hang_flag)
+
+	ores: Open_Result
+	_ = open("examples/pdf-view/tests/fixtures/sample.pdf", on_open_cb, &ores)
+	testing.expect(t, drain_until(&pool, proc(p: rawptr) -> bool { return (^Open_Result)(p).called }, &ores))
+	testing.expect_value(t, ores.err, Error.None)
+
+	// Arm hang on the next render, start it, then cancel while hung in IO.
+	_ = os.write_entire_file(hang_flag, transmute([]u8)string("1"))
+	rres_hung: Render_Result
+	hung_req := render(ores.doc, 0, 1.0, on_render_cb, &rres_hung)
+	testing.expect(t, hung_req != 0)
+	time.sleep(50 * time.Millisecond)
+
+	start := time.tick_now()
+	cancel(hung_req)
+	drain_idle(&pool, 3 * time.Second)
+	elapsed := time.tick_since(start)
+	testing.expect(t, elapsed < 2 * time.Second, "canceling an in-flight hung render must abort IO promptly")
+	testing.expect(t, !rres_hung.called, "canceled render callback must not fire")
+	testing.expect(t, !helper_is_running(&g_client.helper), "canceled stuck helper must be killed")
+
+	// Next render on the SAME doc respawns a fresh helper and succeeds.
+	rres_ok: Render_Result
+	_ = render(ores.doc, 0, 0.5, on_render_cb, &rres_ok)
+	testing.expect(t, drain_until(&pool, proc(p: rawptr) -> bool { return (^Render_Result)(p).called }, &rres_ok))
+	defer free_pixels(rres_ok.rgba)
+	testing.expect_value(t, rres_ok.err, Error.None)
+	testing.expect_value(t, rres_ok.width, u32(200))
+	testing.expect_value(t, rres_ok.height, u32(150))
+
+	close(ores.doc)
+	drain_idle(&pool)
+}
+
+@(test)
+test_pdf_64mp_render_throughput :: proc(t: ^testing.T) {
+	sync.mutex_guard(&test_serial_mu)
+	clear_stub_env()
+	defer clear_stub_env()
+
+	stub := get_stub_helper(t)
+	pool: sdlhost.Task_Pool
+	sdlhost.task_pool_init(&pool, 2)
+	defer {
+		shutdown()
+		sdlhost.task_pool_destroy(&pool)
+	}
+	set_task_pool_for_test(&pool)
+	set_helper_path_for_test(stub, true)
+
+	ores: Open_Result
+	_ = open("examples/pdf-view/tests/fixtures/sample.pdf", on_open_cb, &ores)
+	testing.expect(t, drain_until(&pool, proc(p: rawptr) -> bool { return (^Open_Result)(p).called }, &ores))
+	testing.expect_value(t, ores.err, Error.None)
+
+	// 400x300 pt at scale 23.09 => 9236x6927 = 63,977,772 pixels (~255.9 MiB RGBA).
+	start := time.tick_now()
+	rres: Render_Result
+	_ = render(ores.doc, 0, 23.09, on_render_cb, &rres)
+	testing.expect(t, drain_until(&pool, proc(p: rawptr) -> bool { return (^Render_Result)(p).called }, &rres, 9 * time.Second))
+	elapsed_ms := time.duration_milliseconds(time.tick_since(start))
+	defer free_pixels(rres.rgba)
+
+	testing.expect_value(t, rres.err, Error.None)
+	testing.expect_value(t, rres.width, u32(9236))
+	testing.expect_value(t, rres.height, u32(6927))
+	testing.expect_value(t, len(rres.rgba), 9236 * 6927 * 4)
+	fmt.printf("64MP PDF render round-trip: %dx%d (%d bytes) in %.1f ms\n", rres.width, rres.height, len(rres.rgba), elapsed_ms)
+
+	close(ores.doc)
+	drain_idle(&pool)
 }

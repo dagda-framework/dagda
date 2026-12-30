@@ -9,6 +9,7 @@ package main
 
 import "core:io"
 import "core:math"
+import "core:mem"
 import "core:os"
 import "core:strconv"
 import "core:strings"
@@ -266,8 +267,8 @@ render_stub_page :: proc(p: Stub_Page, scale: f32, max_pixels: u64) -> (w, h: u3
 		return 0, 0, nil, .Too_Large
 	}
 	// White opaque background.
-	for i := 0; i < len(unrot); i += 1 {
-		unrot[i] = 255
+	if len(unrot) > 0 {
+		mem.set(raw_data(unrot), 255, len(unrot))
 	}
 
 	sx := f64(uw) / f64(p.raw_w)
@@ -284,15 +285,20 @@ render_stub_page :: proc(p: Stub_Page, scale: f32, max_pixels: u64) -> (w, h: u3
 		x1 = clamp(x1, 0, int(uw))
 		y0 = clamp(y0, 0, int(uh))
 		y1 = clamp(y1, 0, int(uh))
-		for py in y0 ..< y1 {
-			row := py * int(uw) * 4
-			for px in x0 ..< x1 {
-				off := row + px * 4
-				unrot[off + 0] = rect.r
-				unrot[off + 1] = rect.g
-				unrot[off + 2] = rect.b
-				unrot[off + 3] = 255
-			}
+		if x0 >= x1 || y0 >= y1 {
+			continue
+		}
+		first_row := unrot[y0 * int(uw) * 4 + x0 * 4 : y0 * int(uw) * 4 + x1 * 4]
+		for px in 0 ..< (x1 - x0) {
+			off := px * 4
+			first_row[off + 0] = rect.r
+			first_row[off + 1] = rect.g
+			first_row[off + 2] = rect.b
+			first_row[off + 3] = 255
+		}
+		for py in (y0 + 1) ..< y1 {
+			dst := unrot[py * int(uw) * 4 + x0 * 4 : py * int(uw) * 4 + x1 * 4]
+			copy(dst, first_row)
 		}
 	}
 
@@ -444,7 +450,7 @@ main :: proc() {
 				continue
 			}
 			if int(v.page) >= len(found.pages) {
-				_ = proto.write_reply(w, proto.Rep_Error{req_id = v.req_id, code = .Unsupported})
+				_ = proto.write_reply(w, proto.Rep_Error{req_id = v.req_id, code = .Not_Found})
 				continue
 			}
 			rw, rh, rgba, rerr := render_stub_page(found.pages[v.page], v.scale, v.max_pixels)

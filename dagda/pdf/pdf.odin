@@ -91,6 +91,7 @@ Op_Kind :: enum u8 {
 @(private = "file")
 Doc_Entry :: struct {
 	id:         Doc,
+	path:       string,       // heap-owned clone (sdlhost.task_allocator()) for reopen after helper crash/restart
 	helper_doc: u64,
 	helper_gen: u64,
 	sizes_pt:   []dagda.Size, // allocated with sdlhost.task_allocator()
@@ -100,34 +101,37 @@ Doc_Entry :: struct {
 
 @(private = "file")
 Queued_Op :: struct {
-	kind:          Op_Kind,
-	req_id:        Request_Id,
-	client_gen:    u64,
-	doc:           Doc,
-	helper_doc:    u64,
-	helper_gen:    u64,
-	path:          string, // heap-owned clone
-	page:          u32,
-	scale:         f32,
-	max_pixels:    u64,
-	timeout_ms:    u64,
-	immediate_err: Error,
-	is_open_err:   bool,
-	open_cb:       Open_Callback,
-	render_cb:     Render_Callback,
-	user:          rawptr,
+	kind:           Op_Kind,
+	req_id:         Request_Id,
+	client_gen:     u64,
+	doc:            Doc,
+	helper_doc:     u64,
+	helper_gen:     u64,
+	path:           string, // heap-owned clone
+	page:           u32,
+	expected_pages: u32,
+	scale:          f32,
+	max_pixels:     u64,
+	timeout_ms:     u64,
+	immediate_err:  Error,
+	is_open_err:    bool,
+	open_cb:        Open_Callback,
+	render_cb:      Render_Callback,
+	user:           rawptr,
 
 	// Worker-populated results (written on worker, read on host in deliver/cleanup).
-	err:               Error,
-	helper_died:       bool,
-	died_helper_gen:   u64,
-	opened_helper_doc: u64,
-	opened_helper_gen: u64,
-	sizes_pt:          []dagda.Size,
-	width:             u32,
-	height:            u32,
-	rgba:              []u8,
-	delivered:         bool,
+	err:                 Error,
+	helper_died:         bool,
+	died_helper_gen:     u64,
+	opened_helper_doc:   u64,
+	opened_helper_gen:   u64,
+	reopened_helper_doc: u64,
+	reopened_helper_gen: u64,
+	sizes_pt:            []dagda.Size,
+	width:               u32,
+	height:              u32,
+	rgba:                []u8,
+	delivered:           bool,
 }
 
 @(private = "file")
@@ -284,11 +288,19 @@ discover_helper_path :: proc(allocator := context.temp_allocator) -> (path: stri
 	return "", false
 }
 
-// ensure_helper spawns the helper process on demand. Caller holds helper_mu.
+// ensure_helper verifies any existing helper is still alive and spawns a fresh
+// one on demand if none is running or the previous one exited while idle.
+// Caller holds helper_mu.
 @(private = "file")
-ensure_helper :: proc() -> Error {
+ensure_helper :: proc(op: ^Queued_Op) -> Error {
 	if helper_is_running(&g_client.helper) {
-		return .None
+		if helper_is_alive(&g_client.helper) {
+			return .None
+		}
+		// Helper died while idle: mark docs from its generation dead so they
+		// transparently reopen on the new helper.
+		op.helper_died = true
+		op.died_helper_gen = g_client.helper.gen
 	}
 	exe_path, found := discover_helper_path(context.temp_allocator)
 	if !found {
@@ -333,36 +345,35 @@ worker_run :: proc(raw: rawptr, cancel: ^sdlhost.Task_Cancel) {
 		return
 	}
 
-	// For Close, do not spawn a helper if none is running or if the helper has
-	// already been replaced since the doc was opened.
+	// For Close, do not spawn a helper if none is running/alive or if the helper
+	// has already been replaced since the doc was opened.
 	if op.kind == .Close {
-		if !helper_is_running(&g_client.helper) || g_client.helper.gen != op.helper_gen {
+		if !helper_is_running(&g_client.helper) {
+			return
+		}
+		if !helper_is_alive(&g_client.helper) {
+			op.helper_died = true
+			op.died_helper_gen = g_client.helper.gen
+			return
+		}
+		if g_client.helper.gen != op.helper_gen {
 			return
 		}
 		deadline := time.tick_add(time.tick_now(), time.Duration(min(op.timeout_ms, u64(2000))) * time.Millisecond)
-		io_ctx := helper_io_begin(&g_client.helper, deadline, &g_client.abort_flag)
+		io_ctx := helper_io_begin(&g_client.helper, deadline, &g_client.abort_flag, cancel)
 		if proto.write_request(helper_io_writer(&io_ctx), proto.Req_Close{doc = op.helper_doc}) != .Ok {
 			kill_helper_locked(op)
 		}
 		return
 	}
 
-	// For Render, if the helper that opened this document is gone, fail cleanly
-	// without spawning a new helper or sending an invalid handle.
-	if op.kind == .Render {
-		if !helper_is_running(&g_client.helper) || g_client.helper.gen != op.helper_gen {
-			op.err = .Helper_Crashed
-			return
-		}
-	}
-
-	if spawn_err := ensure_helper(); spawn_err != .None {
+	if spawn_err := ensure_helper(op); spawn_err != .None {
 		op.err = spawn_err
 		return
 	}
 
 	deadline := time.tick_add(time.tick_now(), time.Duration(op.timeout_ms) * time.Millisecond)
-	io_ctx := helper_io_begin(&g_client.helper, deadline, &g_client.abort_flag)
+	io_ctx := helper_io_begin(&g_client.helper, deadline, &g_client.abort_flag, cancel)
 	w := helper_io_writer(&io_ctx)
 	r := helper_io_reader(&io_ctx)
 	alloc := sdlhost.task_allocator()
@@ -384,8 +395,9 @@ worker_run :: proc(raw: rawptr, cancel: ^sdlhost.Task_Cancel) {
 		rep, rst := proto.read_reply(r, limits, alloc)
 		if rst != .Ok {
 			// Stream is out of sync (Truncated, Oversized, Invalid_Kind,
-			// Invalid_Payload, Limit_Exceeded, Eof, Io_Error, Alloc_Failed) or
-			// timed out: immediately kill & reap and never read this pipe again.
+			// Invalid_Payload, Limit_Exceeded, Eof, Io_Error, Alloc_Failed),
+			// canceled, or timed out: immediately kill & reap and never read
+			// this pipe again.
 			kill_helper_locked(op)
 			op.err = io_ctx.timed_out ? .Timed_Out : .Helper_Crashed
 			return
@@ -463,10 +475,64 @@ worker_run :: proc(raw: rawptr, cancel: ^sdlhost.Task_Cancel) {
 		}
 
 	case .Render:
+		render_doc := op.helper_doc
+		// If the helper that originally opened this document died or was
+		// restarted, transparently reopen the document on the fresh helper
+		// before rendering.
+		if render_doc == 0 || g_client.helper.gen != op.helper_gen {
+			if len(op.path) == 0 {
+				op.err = .Helper_Crashed
+				return
+			}
+			reopen_wire_id := next_wire_id()
+			if wst := proto.write_request(w, proto.Req_Open{req_id = reopen_wire_id, path = op.path}, limits); wst != .Ok {
+				kill_helper_locked(op)
+				op.err = io_ctx.timed_out ? .Timed_Out : .Helper_Crashed
+				return
+			}
+			orep, orst := proto.read_reply(r, limits, alloc)
+			if orst != .Ok {
+				kill_helper_locked(op)
+				op.err = io_ctx.timed_out ? .Timed_Out : .Helper_Crashed
+				return
+			}
+			switch v in orep {
+			case proto.Rep_Error:
+				if v.req_id != reopen_wire_id {
+					kill_helper_locked(op)
+					op.err = .Helper_Crashed
+					return
+				}
+				op.err = v.code
+				return
+			case proto.Rep_Opened:
+				if v.req_id != reopen_wire_id {
+					kill_helper_locked(op)
+					op.err = .Helper_Crashed
+					return
+				}
+				if op.page >= v.page_count {
+					if proto.write_request(w, proto.Req_Close{doc = v.doc}, limits) != .Ok {
+						kill_helper_locked(op)
+					}
+					op.err = .Not_Found
+					return
+				}
+				render_doc = v.doc
+				op.reopened_helper_doc = v.doc
+				op.reopened_helper_gen = g_client.helper.gen
+			case proto.Rep_Pages, proto.Rep_Rendered:
+				proto.reply_destroy(&orep, alloc)
+				kill_helper_locked(op)
+				op.err = .Helper_Crashed
+				return
+			}
+		}
+
 		render_wire_id := next_wire_id()
 		req := proto.Req_Render{
 			req_id     = render_wire_id,
-			doc        = op.helper_doc,
+			doc        = render_doc,
 			page       = op.page,
 			scale      = op.scale,
 			max_pixels = limits.max_pixels,
@@ -515,6 +581,29 @@ worker_run :: proc(raw: rawptr, cancel: ^sdlhost.Task_Cancel) {
 }
 
 @(private = "file")
+apply_reopened_doc_handle :: proc(op: ^Queued_Op) {
+	if op.reopened_helper_doc == 0 {
+		return
+	}
+	// If the helper died again after reopening during the same Render, the
+	// reopened handle is already gone.
+	if op.helper_died && op.died_helper_gen == op.reopened_helper_gen {
+		op.reopened_helper_doc = 0
+		return
+	}
+	doc_handle := op.reopened_helper_doc
+	doc_gen := op.reopened_helper_gen
+	op.reopened_helper_doc = 0
+	if entry := find_doc(op.doc); entry != nil && !entry.closed {
+		entry.helper_doc = doc_handle
+		entry.helper_gen = doc_gen
+		entry.dead = false
+	} else {
+		enqueue_close(doc_handle, doc_gen)
+	}
+}
+
+@(private = "file")
 worker_deliver :: proc(_: rawptr, raw: rawptr) -> bool {
 	op := (^Queued_Op)(raw)
 	if op.client_gen != g_client.client_gen || g_client.shutting_down {
@@ -523,6 +612,7 @@ worker_deliver :: proc(_: rawptr, raw: rawptr) -> bool {
 	if op.helper_died {
 		mark_docs_dead_for_gen(op.died_helper_gen)
 	}
+	apply_reopened_doc_handle(op)
 	op.delivered = true
 
 	switch op.kind {
@@ -535,11 +625,13 @@ worker_deliver :: proc(_: rawptr, raw: rawptr) -> bool {
 			}
 			_, _ = append(&g_client.docs, Doc_Entry{
 				id         = doc_id,
+				path       = op.path,
 				helper_doc = op.opened_helper_doc,
 				helper_gen = op.opened_helper_gen,
 				sizes_pt   = op.sizes_pt,
 			})
-			op.sizes_pt = nil // ownership transferred to Doc_Entry
+			op.path = ""       // ownership transferred to Doc_Entry
+			op.sizes_pt = nil  // ownership transferred to Doc_Entry
 			if op.open_cb != nil {
 				op.open_cb(doc_id, .None, op.user)
 			}
@@ -593,6 +685,8 @@ worker_cleanup :: proc(_: rawptr, raw: rawptr) {
 		if op.helper_died {
 			mark_docs_dead_for_gen(op.died_helper_gen)
 		}
+		// Keep a reopened handle even if this Render was canceled mid-flight.
+		apply_reopened_doc_handle(op)
 		// If an Open succeeded on the helper but was canceled before deliver,
 		// enqueue a Close so the helper doesn't leak the document.
 		if op.kind == .Open && !op.delivered && op.err == .None && op.opened_helper_doc != 0 {
@@ -608,17 +702,23 @@ worker_cleanup :: proc(_: rawptr, raw: rawptr) {
 	free_op(op)
 
 	if same_gen {
-		pump_queue()
+		_ = pump_queue()
 	}
 }
 
+// enqueue_op queues `op` and starts it if no PDF task is currently in flight.
+// Returns false (and frees `op`) if no task pool is active to accept the task.
 @(private = "file")
-enqueue_op :: proc(op: ^Queued_Op) {
+enqueue_op :: proc(op: ^Queued_Op) -> bool {
 	if g_client.queue.allocator.procedure == nil {
 		g_client.queue = make([dynamic]^Queued_Op, sdlhost.task_allocator())
 	}
+	was_idle := !g_client.in_flight
 	_, _ = append(&g_client.queue, op)
-	pump_queue()
+	if was_idle {
+		return pump_queue()
+	}
+	return true
 }
 
 @(private = "file")
@@ -638,21 +738,25 @@ enqueue_close :: proc(helper_doc, helper_gen: u64) {
 		helper_gen = helper_gen,
 		timeout_ms = effective_timeout_ms(),
 	}
-	enqueue_op(op)
+	_ = enqueue_op(op)
 }
 
 // pump_queue submits at most ONE PDF task to the sdlhost task pool at a time.
+// Returns true if a task was submitted (or one is already in flight).
 @(private = "file")
-pump_queue :: proc() {
-	if g_client.in_flight || g_client.shutting_down {
-		return
+pump_queue :: proc() -> bool {
+	if g_client.in_flight {
+		return true
+	}
+	if g_client.shutting_down {
+		return false
 	}
 	for len(g_client.queue) > 0 {
 		op := g_client.queue[0]
 		ordered_remove(&g_client.queue, 0)
 
 		// Refresh doc state for queued Renders in case the doc was closed or
-		// the helper died while this request was waiting in the FIFO queue.
+		// its helper handle was updated/reopened while waiting in the FIFO queue.
 		if op.kind == .Render {
 			entry := find_doc(op.doc)
 			if entry == nil || entry.closed {
@@ -660,9 +764,10 @@ pump_queue :: proc() {
 				op.immediate_err = .Not_Found
 				op.is_open_err = false
 			} else if entry.dead {
-				op.kind = .Error_Only
-				op.immediate_err = .Helper_Crashed
-				op.is_open_err = false
+				// Mark handle 0 so worker_run spawns a fresh helper and
+				// transparently reopens `op.path`.
+				op.helper_doc = 0
+				op.helper_gen = 0
 			} else {
 				op.helper_doc = entry.helper_doc
 				op.helper_gen = entry.helper_gen
@@ -676,21 +781,24 @@ pump_queue :: proc() {
 			job     = op,
 		})
 		if tid == 0 {
-			// Pool is closing or no active host window: drop cleanly.
+			// Pool is closing or no active host window: drop cleanly and fail.
 			free_op(op)
-			return
+			return false
 		}
 		g_client.in_flight = true
 		g_client.in_flight_req = op.req_id
 		g_client.in_flight_task = tid
-		return
+		return true
 	}
+	return false
 }
 
 // open opens the PDF at `path` asynchronously through the helper process,
 // fetching its page count and page sizes together before calling `done` on the
-// host thread. Returns a Request_Id that can be passed to `cancel`, or 0 on
-// allocation failure. Host thread only.
+// host thread. Call from `on_ready` or later while a Dagda window is active.
+// Returns a Request_Id that can be passed to `cancel`, or 0 if no window/task
+// pool is active, during shutdown, or on allocation failure (when 0 is
+// returned, `done` will not be called). Host thread only.
 open :: proc(path: string, done: Open_Callback, user: rawptr) -> Request_Id {
 	if g_client.shutting_down {
 		return 0
@@ -715,21 +823,18 @@ open :: proc(path: string, done: Open_Callback, user: rawptr) -> Request_Id {
 		op.kind = .Error_Only
 		op.immediate_err = .Not_Found
 		op.is_open_err = true
-		enqueue_op(op)
-		return req_id
+		return enqueue_op(op) ? req_id : 0
 	}
 	for b in transmute([]u8)path {
 		if b == 0 {
 			op.kind = .Error_Only
 			op.immediate_err = .Not_Found
 			op.is_open_err = true
-			enqueue_op(op)
-			return req_id
+			return enqueue_op(op) ? req_id : 0
 		}
 	}
 	op.path = strings.clone(path, alloc)
-	enqueue_op(op)
-	return req_id
+	return enqueue_op(op) ? req_id : 0
 }
 
 // page_count returns the number of pages cached when `d` was opened, or 0 if
@@ -754,7 +859,11 @@ page_size :: proc(d: Doc, page: int) -> dagda.Size {
 
 // render schedules an asynchronous render of 0-based `page` of `d` at `scale`
 // pixels per PDF point (typically `zoom * window_scale`). `done` is called on
-// the host thread with tightly packed RGBA8 pixels. Host thread only.
+// the host thread with tightly packed RGBA8 pixels. If the helper died since
+// `d` was opened, `render` transparently restarts the helper and reopens `d`.
+// Call from `on_ready` or later while a Dagda window is active; returns 0 if
+// no task pool is active, during shutdown, or on allocation failure (when 0 is
+// returned, `done` will not be called). Host thread only.
 render :: proc(d: Doc, page: int, scale: f32, done: Render_Callback, user: rawptr) -> Request_Id {
 	if g_client.shutting_down {
 		return 0
@@ -782,33 +891,27 @@ render :: proc(d: Doc, page: int, scale: f32, done: Render_Callback, user: rawpt
 	if entry == nil || entry.closed {
 		op.kind = .Error_Only
 		op.immediate_err = .Not_Found
-		enqueue_op(op)
-		return req_id
-	}
-	if entry.dead {
-		op.kind = .Error_Only
-		op.immediate_err = .Helper_Crashed
-		enqueue_op(op)
-		return req_id
+		return enqueue_op(op) ? req_id : 0
 	}
 	if page < 0 || page >= len(entry.sizes_pt) {
 		op.kind = .Error_Only
-		op.immediate_err = .Unsupported
-		enqueue_op(op)
-		return req_id
+		op.immediate_err = .Not_Found
+		return enqueue_op(op) ? req_id : 0
 	}
 	if _, _, dim_ok := proto.compute_render_dimensions(entry.sizes_pt[page], scale, max_px, proto.DEFAULT_MAX_AXIS_PX); !dim_ok {
 		op.kind = .Error_Only
 		op.immediate_err = .Too_Large
-		enqueue_op(op)
-		return req_id
+		return enqueue_op(op) ? req_id : 0
 	}
 
-	op.helper_doc = entry.helper_doc
-	op.helper_gen = entry.helper_gen
+	op.path = strings.clone(entry.path, alloc)
+	op.expected_pages = u32(len(entry.sizes_pt))
+	if !entry.dead {
+		op.helper_doc = entry.helper_doc
+		op.helper_gen = entry.helper_gen
+	}
 	op.page = u32(page)
-	enqueue_op(op)
-	return req_id
+	return enqueue_op(op) ? req_id : 0
 }
 
 // cancel cancels a pending or in-flight `open` or `render` request.
@@ -837,13 +940,17 @@ close :: proc(d: Doc) {
 	if d == 0 {
 		return
 	}
+	alloc := sdlhost.task_allocator()
 	for &e, i in g_client.docs {
 		if e.id == d {
 			helper_doc := e.helper_doc
 			helper_gen := e.helper_gen
 			dead := e.dead
+			if len(e.path) > 0 {
+				delete(e.path, alloc)
+			}
 			if e.sizes_pt != nil {
-				delete(e.sizes_pt, sdlhost.task_allocator())
+				delete(e.sizes_pt, alloc)
 			}
 			unordered_remove(&g_client.docs, i)
 			if !dead && helper_doc != 0 && !g_client.shutting_down {
@@ -855,8 +962,8 @@ close :: proc(d: Doc) {
 }
 
 // shutdown stops the helper process, cancels and drops queued work, and frees
-// all cached document metadata. Safe to call before or after `sdlhost.run`
-// returns, and safe to call multiple times. Host thread only.
+// all cached document metadata. Call before `sdlhost.run` returns (for example,
+// from `on_close_request`); safe to call multiple times. Host thread only.
 shutdown :: proc() {
 	g_client.shutting_down = true
 	g_client.client_gen += 1
@@ -885,6 +992,9 @@ shutdown :: proc() {
 
 	alloc := sdlhost.task_allocator()
 	for &e in g_client.docs {
+		if len(e.path) > 0 {
+			delete(e.path, alloc)
+		}
 		if e.sizes_pt != nil {
 			delete(e.sizes_pt, alloc)
 		}

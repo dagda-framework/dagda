@@ -77,6 +77,32 @@ def build_bin(pkg: str, out: Path) -> Path:
     return out
 
 
+def build_real_helper(out_dir: Path) -> Path | None:
+    """Build tools/dagda-pdf-render and stage the pinned PDFium library beside it."""
+    helper_src = ROOT / "tools" / "dagda-pdf-render"
+    if not helper_src.is_dir():
+        return None
+    lock_path = ROOT / "dagda-pdf.lock"
+    lock = json.loads(lock_path.read_text(encoding="utf-8"))
+    if WINDOWS:
+        arch = os.environ.get("PROCESSOR_ARCHITECTURE", "AMD64").upper()
+        pkey = "windows-arm64" if "ARM64" in arch else "windows-amd64"
+        rel_lib = Path("bin") / "pdfium.dll"
+    elif sys.platform == "darwin":
+        pkey = "macos-arm64"
+        rel_lib = Path("lib") / "libpdfium.dylib"
+    else:
+        pkey = "linux-amd64"
+        rel_lib = Path("lib") / "libpdfium.so"
+
+    version = lock["platforms"][pkey]["version"]
+    pdfium_lib = ROOT / ".tools" / f"pdfium-{version}" / rel_lib
+    assert pdfium_lib.is_file(), f"pinned PDFium library missing at {pdfium_lib}; run scripts/setup-pdfium"
+    helper_bin = build_bin("tools/dagda-pdf-render", out_dir / f"dagda-pdf-render{EXE}")
+    shutil.copy2(pdfium_lib, out_dir / pdfium_lib.name)
+    return helper_bin
+
+
 def read_png_rgb(path: Path) -> tuple[int, int, bytes]:
     """Dependency-free PNG decoder for 8-bit RGB/RGBA non-interlaced images."""
     data = path.read_bytes()
@@ -312,13 +338,13 @@ def scratch_dir(prefix: str):
         shutil.rmtree(d, ignore_errors=True)
 
 
-def test_sample_zoom_and_pixels(app_bin: Path, client_bin: Path, stub_bin: Path):
+def test_sample_zoom_and_pixels(app_bin: Path, client_bin: Path, helper_bin: Path):
     with scratch_dir("dagda-pdf-sample-") as tmp:
         env = base_env()
-        env["DAGDA_PDF_RENDER"] = str(stub_bin)
+        env["DAGDA_PDF_RENDER"] = str(helper_bin)
         app = PdfViewApp(app_bin, client_bin, tmp, FIXTURES / "sample.pdf", env)
         try:
-            # Wait for 3 pages to open and page 1 to render.
+            # Wait for 3 pages to open and page 1 to render at 1.00x (400x300).
             def page1_ready():
                 cnt = app.inspect("pdf.page_count")
                 pages = app.inspect("pdf.page")
@@ -327,11 +353,11 @@ def test_sample_zoom_and_pixels(app_bin: Path, client_bin: Path, stub_bin: Path)
                 if len(pages) != 3:
                     return None
                 p1 = next((p for p in pages if p["id"] == ID_PAGE_1), None)
-                if p1 is None or p1.get("kind") != "image":
+                if p1 is None or p1.get("kind") != "image" or "400x300 @1.00x" not in p1.get("text", ""):
                     return None
                 return pages
 
-            pages = app.wait_until("sample.pdf 3 pages rendered", page1_ready)
+            pages = app.wait_until("sample.pdf 3 pages rendered at 1.00x", page1_ready)
             assert [p["id"] for p in pages] == [1001, 1002, 1003], pages
             assert abs(pages[0]["bounds"]["width"] - 400) <= 1 and abs(pages[0]["bounds"]["height"] - 300) <= 1, pages[0]
             assert abs(pages[1]["bounds"]["width"] - 300) <= 1 and abs(pages[1]["bounds"]["height"] - 450) <= 1, pages[1]
@@ -347,16 +373,20 @@ def test_sample_zoom_and_pixels(app_bin: Path, client_bin: Path, stub_bin: Path)
             assert close_rgb(pixel_at(w1, h1, rgb1, 310, 230), (30, 90, 220)), pixel_at(w1, h1, rgb1, 310, 230)
             assert close_rgb(pixel_at(w1, h1, rgb1, 350, 50), (255, 255, 255)), pixel_at(w1, h1, rgb1, 350, 50)
 
-            # Zoom In button -> 125% (500x375).
+            # Zoom In button -> 125% (500x375): wait until page 1 actually
+            # re-renders at @1.25x (not just stretched 1.00x pixels).
             app.invoke(ID_ZOOM_IN, "activate")
-            app.wait_until(
-                "zoom 125%",
-                lambda: "125%" in app.inspect("pdf.page_count")[0].get("text", ""),
+            pages_125 = app.wait_until(
+                "page 1 re-rendered at 500x375 @1.25x",
+                lambda: (
+                    ps
+                    if (ps := app.inspect("pdf.page"))
+                    and "500x375 @1.25x" in ps[0].get("text", "")
+                    else None
+                ),
             )
-            pages_125 = app.inspect("pdf.page")
+            assert "125%" in app.inspect("pdf.page_count")[0].get("text", "")
             assert abs(pages_125[0]["bounds"]["width"] - 500) <= 2 and abs(pages_125[0]["bounds"]["height"] - 375) <= 2, pages_125[0]
-            # Let the new 125% render settle and capture page 1 again.
-            time.sleep(0.15)
             p1_125 = tmp / "page1_125.png"
             app.capture(ID_PAGE_1, p1_125)
             w2, h2, rgb2 = read_png_rgb(p1_125)
@@ -365,26 +395,40 @@ def test_sample_zoom_and_pixels(app_bin: Path, client_bin: Path, stub_bin: Path)
             assert close_rgb(pixel_at(w2, h2, rgb2, 250, 187), (30, 170, 70)), pixel_at(w2, h2, rgb2, 250, 187)
             assert close_rgb(pixel_at(w2, h2, rgb2, 387, 287), (30, 90, 220)), pixel_at(w2, h2, rgb2, 387, 287)
 
-            # Zoom Out button -> 100%.
+            # Zoom Out button -> back to 100% and re-rendered at 400x300 @1.00x.
             app.invoke(ID_ZOOM_OUT, "activate")
             app.wait_until(
-                "zoom back to 100%",
-                lambda: "100%" in app.inspect("pdf.page_count")[0].get("text", ""),
+                "page 1 re-rendered back at 400x300 @1.00x",
+                lambda: (
+                    (ps := app.inspect("pdf.page"))
+                    and "400x300 @1.00x" in ps[0].get("text", "")
+                ),
             )
 
-            # Fit Width button -> fits 400pt page inside 900px viewport (~211%).
+            # Fit Width button -> fits 400pt page inside 900px viewport (~211%)
+            # and proves a fresh render occurred at > 1.80x.
             app.invoke(ID_ZOOM_FIT, "activate")
             app.wait_until(
-                "fit width zoom > 180%",
-                lambda: app.inspect("pdf.page")[0]["bounds"]["width"] > 750,
+                "fit width re-rendered at > 1.80x",
+                lambda: (
+                    (ps := app.inspect("pdf.page"))
+                    and ps[0]["bounds"]["width"] > 750
+                    and "@2." in ps[0].get("text", "")
+                ),
             )
 
             # Keyboard shortcuts: primary+minus, primary+equal, primary+0.
             before_w = app.inspect("pdf.page")[0]["bounds"]["width"]
+            before_text = app.inspect("pdf.page")[0].get("text", "")
             app.key("primary+minus")
             app.wait_until(
-                "primary+minus shrinks page",
-                lambda: app.inspect("pdf.page")[0]["bounds"]["width"] < before_w - 20,
+                "primary+minus shrinks and re-renders page",
+                lambda: (
+                    (ps := app.inspect("pdf.page"))
+                    and ps[0]["bounds"]["width"] < before_w - 20
+                    and ps[0].get("text", "") != before_text
+                    and "@" in ps[0].get("text", "")
+                ),
             )
             mid_w = app.inspect("pdf.page")[0]["bounds"]["width"]
             app.key("primary+equal")
@@ -394,26 +438,29 @@ def test_sample_zoom_and_pixels(app_bin: Path, client_bin: Path, stub_bin: Path)
             )
             app.key("primary+0")
             app.wait_until(
-                "primary+0 fits width",
-                lambda: abs(app.inspect("pdf.page")[0]["bounds"]["width"] - before_w) <= 4,
+                "primary+0 fits width and re-renders",
+                lambda: (
+                    (ps := app.inspect("pdf.page"))
+                    and abs(ps[0]["bounds"]["width"] - before_w) <= 4
+                    and ps[0].get("text", "") == before_text
+                ),
             )
         finally:
             app.close()
-    print("PASS: sample.pdf inspect, 2-zoom pixel capture, buttons, and keyboard shortcuts")
+    print(f"PASS: sample.pdf inspect, 2-zoom re-render & pixel capture, buttons, shortcuts ({helper_bin.name})")
 
 
-def test_rotated_and_encrypted(app_bin: Path, client_bin: Path, stub_bin: Path):
-    with tempfile.TemporaryDirectory(prefix="dagda-pdf-rot-") as td:
-        tmp = Path(td)
+def test_rotated_and_encrypted(app_bin: Path, client_bin: Path, helper_bin: Path):
+    with scratch_dir("dagda-pdf-rot-") as tmp:
         env = base_env()
-        env["DAGDA_PDF_RENDER"] = str(stub_bin)
+        env["DAGDA_PDF_RENDER"] = str(helper_bin)
         app = PdfViewApp(app_bin, client_bin, tmp, FIXTURES / "rotated.pdf", env)
         try:
             pages = app.wait_until(
                 "rotated page rendered",
                 lambda: (
                     ps
-                    if (ps := app.inspect("pdf.page")) and ps[0].get("kind") == "image"
+                    if (ps := app.inspect("pdf.page")) and "400x300 @1.00x" in ps[0].get("text", "")
                     else None
                 ),
             )
@@ -426,10 +473,9 @@ def test_rotated_and_encrypted(app_bin: Path, client_bin: Path, stub_bin: Path):
         finally:
             app.close()
 
-    with tempfile.TemporaryDirectory(prefix="dagda-pdf-enc-") as td:
-        tmp = Path(td)
+    with scratch_dir("dagda-pdf-enc-") as tmp:
         env = base_env()
-        env["DAGDA_PDF_RENDER"] = str(stub_bin)
+        env["DAGDA_PDF_RENDER"] = str(helper_bin)
         app = PdfViewApp(app_bin, client_bin, tmp, FIXTURES / "encrypted.pdf", env)
         try:
             err = app.wait_until(
@@ -443,7 +489,7 @@ def test_rotated_and_encrypted(app_bin: Path, client_bin: Path, stub_bin: Path):
             assert "password_required" in err
         finally:
             app.close()
-    print("PASS: rotated.pdf and encrypted.pdf")
+    print(f"PASS: rotated.pdf and encrypted.pdf ({helper_bin.name})")
 
 
 def test_helper_missing(app_bin: Path, client_bin: Path):
@@ -544,13 +590,15 @@ def main() -> int:
     build_dir = ROOT / "build" / "pdf-view-e2e"
     app_bin = build_bin("examples/pdf-view", build_dir / f"pdf-view{EXE}")
     client_bin = build_bin("examples/dagda-client", build_dir / f"dagda-client{EXE}")
-    stub_bin = build_bin("examples/pdf-view/tests/stub_helper", build_dir / "helper" / f"dagda-pdf-stub{EXE}")
+    stub_bin = build_bin("examples/pdf-view/tests/stub_helper", build_dir / "stub" / f"dagda-pdf-stub{EXE}")
+    real_helper = build_real_helper(build_dir / "real-helper")
+    render_helper = real_helper if real_helper is not None else stub_bin
 
-    test_sample_zoom_and_pixels(app_bin, client_bin, stub_bin)
-    test_rotated_and_encrypted(app_bin, client_bin, stub_bin)
+    test_sample_zoom_and_pixels(app_bin, client_bin, render_helper)
+    test_rotated_and_encrypted(app_bin, client_bin, render_helper)
     test_helper_missing(app_bin, client_bin)
     test_timeout_and_crash_recovery(app_bin, client_bin, stub_bin)
-    print(f"ALL pdf-view e2e checks passed (SDL_VIDEODRIVER={os.environ.get('SDL_VIDEODRIVER', 'dummy')})")
+    print(f"ALL pdf-view e2e checks passed (SDL_VIDEODRIVER={os.environ.get('SDL_VIDEODRIVER', 'dummy')}, helper={render_helper.name})")
     return 0
 
 

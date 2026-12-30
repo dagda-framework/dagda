@@ -1,12 +1,24 @@
 #+build windows
 package pdf
 
+import "core:fmt"
 import "core:io"
 import "core:strings"
 import "core:sync"
 import win32 "core:sys/windows"
 import "core:time"
 import "dagda:dagda/pdf/proto"
+import "dagda:dagda/sdlhost"
+
+@(private = "file")
+WIN_PIPE_BUFFER_BYTES :: win32.DWORD(2 * 1024 * 1024) // 2 MiB pipe buffer for large page bitmaps
+@(private = "file")
+WIN_FILE_FLAG_FIRST_PIPE_INSTANCE :: win32.DWORD(0x00080000)
+@(private = "file")
+WIN_PROC_THREAD_ATTRIBUTE_HANDLE_LIST :: win32.DWORD_PTR(0x00020002)
+
+@(private = "file")
+g_win_pipe_seq: u64
 
 @(private = "package")
 Helper_Proc :: struct {
@@ -15,6 +27,8 @@ Helper_Proc :: struct {
 	process:  win32.HANDLE,
 	stdin_w:  win32.HANDLE,
 	stdout_r: win32.HANDLE,
+	read_ev:  win32.HANDLE,
+	write_ev: win32.HANDLE,
 }
 
 @(private = "package")
@@ -22,8 +36,11 @@ Helper_IO :: struct {
 	process:    win32.HANDLE,
 	stdin_w:    win32.HANDLE,
 	stdout_r:   win32.HANDLE,
+	read_ev:    win32.HANDLE,
+	write_ev:   win32.HANDLE,
 	deadline:   time.Tick,
 	abort_flag: ^bool,
+	cancel:     ^sdlhost.Task_Cancel,
 	timed_out:  bool,
 	aborted:    bool,
 }
@@ -36,6 +53,54 @@ helper_default_exe_name :: proc() -> string {
 @(private = "package")
 helper_is_running :: proc(h: ^Helper_Proc) -> bool {
 	return h != nil && h.running
+}
+
+@(private = "package")
+helper_kill_externally_for_test :: proc(h: ^Helper_Proc) {
+	if h != nil && h.running && h.process != nil {
+		_ = win32.TerminateProcess(h.process, 9)
+		_ = win32.WaitForSingleObject(h.process, 2000)
+	}
+}
+
+@(private = "file")
+close_helper_handles :: proc(h: ^Helper_Proc) {
+	if h.stdin_w != nil {
+		win32.CloseHandle(h.stdin_w)
+		h.stdin_w = nil
+	}
+	if h.stdout_r != nil {
+		win32.CloseHandle(h.stdout_r)
+		h.stdout_r = nil
+	}
+	if h.read_ev != nil {
+		win32.CloseHandle(h.read_ev)
+		h.read_ev = nil
+	}
+	if h.write_ev != nil {
+		win32.CloseHandle(h.write_ev)
+		h.write_ev = nil
+	}
+	if h.process != nil {
+		win32.CloseHandle(h.process)
+		h.process = nil
+	}
+}
+
+// helper_is_alive checks whether the spawned helper process is still alive
+// (non-blocking WaitForSingleObject with 0 timeout). If it exited while idle,
+// closes handles, clears running, and returns false.
+@(private = "package")
+helper_is_alive :: proc(h: ^Helper_Proc) -> bool {
+	if h == nil || !h.running || h.process == nil {
+		return false
+	}
+	if win32.WaitForSingleObject(h.process, 0) == win32.WAIT_TIMEOUT {
+		return true
+	}
+	h.running = false
+	close_helper_handles(h)
+	return false
 }
 
 @(private = "file")
@@ -69,59 +134,159 @@ quote_win_arg :: proc(arg: string, allocator := context.temp_allocator) -> strin
 	return strings.to_string(b)
 }
 
-@(private = "package")
-helper_spawn :: proc(exe_path: string) -> (h: Helper_Proc, ok: bool) {
-	sa := win32.SECURITY_ATTRIBUTES{
+// create_overlapped_pipe_pair creates a single-instance named pipe with a
+// 2 MiB buffer: the parent end is opened with FILE_FLAG_OVERLAPPED (not
+// inheritable) for deadline/cancel-aware blocking I/O without sleep-polling,
+// while the child end is a normal synchronous inheritable handle.
+@(private = "file")
+create_overlapped_pipe_pair :: proc(
+	parent_is_writer: bool,
+	suffix:           string,
+) -> (parent_h: win32.HANDLE, child_h: win32.HANDLE, ok: bool) {
+	pid := win32.GetCurrentProcessId()
+	seq := sync.atomic_add(&g_win_pipe_seq, 1) + 1
+	name_utf8 := fmt.tprintf(`\\.\pipe\dagda-pdf-%d-%d-%s`, pid, seq, suffix)
+	name_w := win32.utf8_to_utf16(name_utf8, context.temp_allocator)
+
+	open_mode := (parent_is_writer ? win32.PIPE_ACCESS_OUTBOUND : win32.PIPE_ACCESS_INBOUND) |
+		win32.FILE_FLAG_OVERLAPPED | WIN_FILE_FLAG_FIRST_PIPE_INSTANCE
+
+	srv := win32.CreateNamedPipeW(
+		cstring16(raw_data(name_w)),
+		open_mode,
+		win32.PIPE_TYPE_BYTE | win32.PIPE_WAIT,
+		1,
+		WIN_PIPE_BUFFER_BYTES,
+		WIN_PIPE_BUFFER_BYTES,
+		0,
+		nil, // non-inheritable parent end
+	)
+	if srv == nil || srv == win32.INVALID_HANDLE_VALUE {
+		return nil, nil, false
+	}
+
+	child_sa := win32.SECURITY_ATTRIBUTES{
 		nLength        = size_of(win32.SECURITY_ATTRIBUTES),
 		bInheritHandle = true,
 	}
+	child_access := parent_is_writer ? win32.GENERIC_READ : win32.GENERIC_WRITE
+	cli := win32.CreateFileW(
+		cstring16(raw_data(name_w)),
+		child_access,
+		0,
+		&child_sa,
+		win32.OPEN_EXISTING,
+		win32.FILE_ATTRIBUTE_NORMAL, // synchronous handle for child stdio
+		nil,
+	)
+	if cli == nil || cli == win32.INVALID_HANDLE_VALUE {
+		win32.CloseHandle(srv)
+		return nil, nil, false
+	}
 
-	stdin_r, stdin_w: win32.HANDLE
-	if !win32.CreatePipe(&stdin_r, &stdin_w, &sa, 0) {
+	return srv, cli, true
+}
+
+@(private = "package")
+helper_spawn :: proc(exe_path: string) -> (h: Helper_Proc, ok: bool) {
+	stdin_w, stdin_r, ok1 := create_overlapped_pipe_pair(true, "in")
+	if !ok1 {
 		return {}, false
 	}
-	// Parent's write end must NOT be inherited by the child.
-	if !win32.SetHandleInformation(stdin_w, win32.HANDLE_FLAG_INHERIT, 0) {
-		win32.CloseHandle(stdin_r)
+	stdout_r, stdout_w, ok2 := create_overlapped_pipe_pair(false, "out")
+	if !ok2 {
 		win32.CloseHandle(stdin_w)
+		win32.CloseHandle(stdin_r)
 		return {}, false
 	}
 
-	stdout_r, stdout_w: win32.HANDLE
-	if !win32.CreatePipe(&stdout_r, &stdout_w, &sa, 0) {
-		win32.CloseHandle(stdin_r)
+	read_ev := win32.CreateEventW(nil, true, false, nil)
+	write_ev := win32.CreateEventW(nil, true, false, nil)
+	if read_ev == nil || write_ev == nil {
+		if read_ev != nil  { win32.CloseHandle(read_ev) }
+		if write_ev != nil { win32.CloseHandle(write_ev) }
 		win32.CloseHandle(stdin_w)
-		return {}, false
-	}
-	// Parent's read end must NOT be inherited by the child.
-	if !win32.SetHandleInformation(stdout_r, win32.HANDLE_FLAG_INHERIT, 0) {
 		win32.CloseHandle(stdin_r)
-		win32.CloseHandle(stdin_w)
 		win32.CloseHandle(stdout_r)
 		win32.CloseHandle(stdout_w)
 		return {}, false
 	}
 
+	nul_sa := win32.SECURITY_ATTRIBUTES{
+		nLength        = size_of(win32.SECURITY_ATTRIBUTES),
+		bInheritHandle = true,
+	}
 	nul := win32.CreateFileW(
 		win32.L("NUL"),
 		win32.GENERIC_READ | win32.GENERIC_WRITE,
 		win32.FILE_SHARE_READ | win32.FILE_SHARE_WRITE,
-		&sa,
+		&nul_sa,
 		win32.OPEN_EXISTING,
 		win32.FILE_ATTRIBUTE_NORMAL,
 		nil,
 	)
+	has_nul := nul != nil && nul != win32.INVALID_HANDLE_VALUE
+
+	// Restrict handle inheritance strictly to the helper's stdio handles via
+	// PROC_THREAD_ATTRIBUTE_HANDLE_LIST so no unrelated host handles leak.
+	inherit_handles: [3]win32.HANDLE
+	inherit_count := 2
+	inherit_handles[0] = stdin_r
+	inherit_handles[1] = stdout_w
+	if has_nul {
+		inherit_handles[2] = nul
+		inherit_count = 3
+	}
+
+	attr_size: win32.SIZE_T
+	_ = win32.InitializeProcThreadAttributeList(nil, 1, 0, &attr_size)
+	attr_buf: []byte
+	attr_list: win32.LPPROC_THREAD_ATTRIBUTE_LIST
+	attr_ready := false
+	if attr_size > 0 {
+		var_buf, berr := make([]byte, int(attr_size), context.temp_allocator)
+		if berr == nil {
+			attr_buf = var_buf
+			attr_list = win32.LPPROC_THREAD_ATTRIBUTE_LIST(raw_data(attr_buf))
+			if win32.InitializeProcThreadAttributeList(attr_list, 1, 0, &attr_size) {
+				if win32.UpdateProcThreadAttribute(
+					attr_list,
+					0,
+					WIN_PROC_THREAD_ATTRIBUTE_HANDLE_LIST,
+					raw_data(inherit_handles[:inherit_count]),
+					win32.SIZE_T(inherit_count * size_of(win32.HANDLE)),
+					nil,
+					nil,
+				) {
+					attr_ready = true
+				} else {
+					win32.DeleteProcThreadAttributeList(attr_list)
+				}
+			}
+		}
+	}
+	defer if attr_ready {
+		win32.DeleteProcThreadAttributeList(attr_list)
+	}
 
 	cmd_utf8 := quote_win_arg(exe_path, context.temp_allocator)
 	cmd_w := win32.utf8_to_utf16(cmd_utf8, context.temp_allocator)
 
-	si := win32.STARTUPINFOW{
-		cb         = size_of(win32.STARTUPINFOW),
-		hStdInput  = stdin_r,
-		hStdOutput = stdout_w,
-		hStdError  = nul != win32.INVALID_HANDLE_VALUE ? nul : nil,
-		dwFlags    = win32.STARTF_USESTDHANDLES,
+	si_ex := win32.STARTUPINFOEXW{
+		StartupInfo = win32.STARTUPINFOW{
+			cb         = attr_ready ? size_of(win32.STARTUPINFOEXW) : size_of(win32.STARTUPINFOW),
+			hStdInput  = stdin_r,
+			hStdOutput = stdout_w,
+			hStdError  = has_nul ? nul : nil,
+			dwFlags    = win32.STARTF_USESTDHANDLES,
+		},
+		lpAttributeList = attr_ready ? attr_list : nil,
 	}
+	flags := win32.DWORD(win32.CREATE_NO_WINDOW | win32.CREATE_UNICODE_ENVIRONMENT)
+	if attr_ready {
+		flags |= win32.DWORD(win32.EXTENDED_STARTUPINFO_PRESENT)
+	}
+
 	pi: win32.PROCESS_INFORMATION
 	created := win32.CreateProcessW(
 		nil,
@@ -129,20 +294,22 @@ helper_spawn :: proc(exe_path: string) -> (h: Helper_Proc, ok: bool) {
 		nil,
 		nil,
 		true,
-		win32.CREATE_NO_WINDOW | win32.CREATE_UNICODE_ENVIRONMENT,
+		flags,
 		nil,
 		nil,
-		&si,
+		&si_ex.StartupInfo,
 		&pi,
 	)
 
 	// Always close child ends in the parent immediately.
 	win32.CloseHandle(stdin_r)
 	win32.CloseHandle(stdout_w)
-	if nul != nil && nul != win32.INVALID_HANDLE_VALUE {
+	if has_nul {
 		win32.CloseHandle(nul)
 	}
 	if !created {
+		win32.CloseHandle(read_ev)
+		win32.CloseHandle(write_ev)
 		win32.CloseHandle(stdin_w)
 		win32.CloseHandle(stdout_r)
 		return {}, false
@@ -154,6 +321,8 @@ helper_spawn :: proc(exe_path: string) -> (h: Helper_Proc, ok: bool) {
 		process  = pi.hProcess,
 		stdin_w  = stdin_w,
 		stdout_r = stdout_r,
+		read_ev  = read_ev,
+		write_ev = write_ev,
 	}
 	return h, true
 }
@@ -166,20 +335,9 @@ helper_kill_and_reap :: proc(h: ^Helper_Proc) {
 	h.running = false
 	if h.process != nil {
 		_ = win32.TerminateProcess(h.process, 9)
-	}
-	if h.stdin_w != nil {
-		win32.CloseHandle(h.stdin_w)
-		h.stdin_w = nil
-	}
-	if h.stdout_r != nil {
-		win32.CloseHandle(h.stdout_r)
-		h.stdout_r = nil
-	}
-	if h.process != nil {
 		_ = win32.WaitForSingleObject(h.process, 2000)
-		win32.CloseHandle(h.process)
-		h.process = nil
 	}
+	close_helper_handles(h)
 }
 
 @(private = "package")
@@ -188,7 +346,7 @@ helper_graceful_stop :: proc(h: ^Helper_Proc, timeout_ms: u64) {
 		return
 	}
 	deadline := time.tick_add(time.tick_now(), time.Duration(timeout_ms) * time.Millisecond)
-	io_ctx := helper_io_begin(h, deadline, nil)
+	io_ctx := helper_io_begin(h, deadline, nil, nil)
 	_ = proto.write_request(helper_io_writer(&io_ctx), proto.Req_Quit{})
 
 	if h.stdin_w != nil {
@@ -205,30 +363,81 @@ helper_graceful_stop :: proc(h: ^Helper_Proc, timeout_ms: u64) {
 			_ = win32.TerminateProcess(h.process, 9)
 			_ = win32.WaitForSingleObject(h.process, 2000)
 		}
-		win32.CloseHandle(h.process)
-		h.process = nil
 	}
 	h.running = false
+	close_helper_handles(h)
 }
 
 @(private = "package")
-helper_io_begin :: proc(h: ^Helper_Proc, deadline: time.Tick, abort_flag: ^bool) -> Helper_IO {
+helper_io_begin :: proc(
+	h:          ^Helper_Proc,
+	deadline:   time.Tick,
+	abort_flag: ^bool,
+	cancel:     ^sdlhost.Task_Cancel,
+) -> Helper_IO {
 	return Helper_IO{
 		process    = h.process,
 		stdin_w    = h.stdin_w,
 		stdout_r   = h.stdout_r,
+		read_ev    = h.read_ev,
+		write_ev   = h.write_ev,
 		deadline   = deadline,
 		abort_flag = abort_flag,
+		cancel     = cancel,
 	}
 }
 
 @(private = "file")
 io_check_abort :: proc(ctx: ^Helper_IO) -> bool {
-	if ctx.abort_flag != nil && sync.atomic_load_explicit(ctx.abort_flag, .Acquire) {
+	if (ctx.abort_flag != nil && sync.atomic_load_explicit(ctx.abort_flag, .Acquire)) ||
+	   (ctx.cancel != nil && sdlhost.task_is_canceled(ctx.cancel)) {
 		ctx.aborted = true
 		return true
 	}
 	return false
+}
+
+// wait_overlapped blocks on the overlapped completion event until the I/O
+// finishes, the deadline expires, or abort/cancel fires. Always cancels and
+// drains the overlapped request before returning on timeout/abort so the
+// kernel never writes to stack memory after return.
+@(private = "file")
+wait_overlapped :: proc(
+	ctx:    ^Helper_IO,
+	handle: win32.HANDLE,
+	ov:     ^win32.OVERLAPPED,
+) -> (transferred: win32.DWORD, err: io.Error) {
+	for {
+		if io_check_abort(ctx) {
+			_ = win32.CancelIoEx(handle, ov)
+			_ = win32.GetOverlappedResult(handle, ov, &transferred, true)
+			return 0, .Closed
+		}
+		rem := time.tick_diff(time.tick_now(), ctx.deadline)
+		if rem <= 0 {
+			ctx.timed_out = true
+			_ = win32.CancelIoEx(handle, ov)
+			_ = win32.GetOverlappedResult(handle, ov, &transferred, true)
+			return 0, .Unexpected_EOF
+		}
+		wait_ms := win32.DWORD(min(max(i64(rem / time.Millisecond), 1), 25))
+		w := win32.WaitForSingleObject(ov.hEvent, wait_ms)
+		if w == win32.WAIT_OBJECT_0 {
+			if win32.GetOverlappedResult(handle, ov, &transferred, false) {
+				return transferred, .None
+			}
+			last := win32.GetLastError()
+			if last == win32.ERROR_BROKEN_PIPE || last == 233 /* ERROR_PIPE_NOT_CONNECTED */ {
+				return 0, .EOF
+			}
+			return 0, .Unknown
+		}
+		if w != win32.WAIT_TIMEOUT {
+			_ = win32.CancelIoEx(handle, ov)
+			_ = win32.GetOverlappedResult(handle, ov, &transferred, true)
+			return 0, .Unknown
+		}
+	}
 }
 
 @(private = "file")
@@ -247,49 +456,38 @@ win_stream_proc :: proc(
 		if len(p) == 0 {
 			return 0, .None
 		}
-		for {
-			if io_check_abort(ctx) {
-				return 0, .Closed
-			}
-			avail: win32.DWORD
-			if !win32.PeekNamedPipe(ctx.stdout_r, nil, 0, nil, &avail, nil) {
-				last := win32.GetLastError()
-				if last == win32.ERROR_BROKEN_PIPE || last == 233 /* ERROR_PIPE_NOT_CONNECTED */ {
-					return 0, .EOF
-				}
-				return 0, .Unknown
-			}
-			if avail > 0 {
-				want := win32.DWORD(min(len(p), int(avail)))
-				got: win32.DWORD
-				if !win32.ReadFile(ctx.stdout_r, raw_data(p), want, &got, nil) {
-					last := win32.GetLastError()
-					if last == win32.ERROR_BROKEN_PIPE {
-						return 0, .EOF
-					}
-					return 0, .Unknown
-				}
-				if got == 0 {
-					return 0, .EOF
-				}
-				return i64(got), .None
-			}
-			rem := time.tick_diff(time.tick_now(), ctx.deadline)
-			if rem <= 0 {
-				ctx.timed_out = true
-				return 0, .Unexpected_EOF
-			}
-			wait_ms := win32.DWORD(min(max(i64(rem / time.Millisecond), 1), 5))
-			w := win32.WaitForSingleObject(ctx.process, wait_ms)
-			if w == win32.WAIT_OBJECT_0 {
-				// Process exited: check once more for buffered bytes before reporting EOF.
-				avail2: win32.DWORD
-				if win32.PeekNamedPipe(ctx.stdout_r, nil, 0, nil, &avail2, nil) && avail2 > 0 {
-					continue
-				}
+		if io_check_abort(ctx) {
+			return 0, .Closed
+		}
+		if time.tick_diff(time.tick_now(), ctx.deadline) <= 0 {
+			ctx.timed_out = true
+			return 0, .Unexpected_EOF
+		}
+		_ = win32.ResetEvent(ctx.read_ev)
+		ov := win32.OVERLAPPED{hEvent = ctx.read_ev}
+		want := win32.DWORD(min(len(p), int(WIN_PIPE_BUFFER_BYTES)))
+		got: win32.DWORD
+		if win32.ReadFile(ctx.stdout_r, raw_data(p), want, &got, &ov) {
+			if got == 0 {
 				return 0, .EOF
 			}
+			return i64(got), .None
 		}
+		last := win32.GetLastError()
+		if last == win32.ERROR_IO_PENDING {
+			transferred, werr := wait_overlapped(ctx, ctx.stdout_r, &ov)
+			if werr != .None {
+				return 0, werr
+			}
+			if transferred == 0 {
+				return 0, .EOF
+			}
+			return i64(transferred), .None
+		}
+		if last == win32.ERROR_BROKEN_PIPE || last == 233 /* ERROR_PIPE_NOT_CONNECTED */ {
+			return 0, .EOF
+		}
+		return 0, .Unknown
 
 	case .Write:
 		if len(p) == 0 {
@@ -302,15 +500,28 @@ win_stream_proc :: proc(
 			ctx.timed_out = true
 			return 0, .Unexpected_EOF
 		}
-		want := win32.DWORD(min(len(p), 64 * 1024))
+		_ = win32.ResetEvent(ctx.write_ev)
+		ov := win32.OVERLAPPED{hEvent = ctx.write_ev}
+		want := win32.DWORD(min(len(p), int(WIN_PIPE_BUFFER_BYTES)))
 		wrote: win32.DWORD
-		if !win32.WriteFile(ctx.stdin_w, raw_data(p), want, &wrote, nil) {
-			return 0, .Closed
+		if win32.WriteFile(ctx.stdin_w, raw_data(p), want, &wrote, &ov) {
+			if wrote == 0 {
+				return 0, .Short_Write
+			}
+			return i64(wrote), .None
 		}
-		if wrote == 0 {
-			return 0, .Short_Write
+		last := win32.GetLastError()
+		if last == win32.ERROR_IO_PENDING {
+			transferred, werr := wait_overlapped(ctx, ctx.stdin_w, &ov)
+			if werr != .None {
+				return 0, werr == .EOF ? .Closed : werr
+			}
+			if transferred == 0 {
+				return 0, .Short_Write
+			}
+			return i64(transferred), .None
 		}
-		return i64(wrote), .None
+		return 0, .Closed
 
 	case .Query:
 		return io.query_utility({.Read, .Write, .Query})
