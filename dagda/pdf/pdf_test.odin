@@ -1,0 +1,449 @@
+#+test
+package pdf
+
+import "core:fmt"
+import "core:os"
+import "core:path/filepath"
+import "core:strings"
+import "core:sync"
+import "core:testing"
+import "core:time"
+import "dagda:dagda/pdf/proto"
+import "dagda:dagda/sdlhost"
+
+@(private = "file")
+test_serial_mu: sync.Mutex
+
+@(private = "file")
+stub_once: sync.Once
+@(private = "file")
+stub_path_buf: [1024]u8
+@(private = "file")
+stub_path_len: int
+
+@(private = "file")
+get_stub_helper :: proc(t: ^testing.T) -> string {
+	sync.once_do(&stub_once, proc() {
+		if env_p, ok := os.lookup_env("DAGDA_PDF_TEST_HELPER", context.temp_allocator); ok && len(env_p) > 0 && os.is_file(env_p) {
+			stub_path_len = copy(stub_path_buf[:], env_p)
+			return
+		}
+		exe_name := ODIN_OS == .Windows ? "dagda-pdf-stub.exe" : "dagda-pdf-stub"
+		cand, _ := filepath.join({"build", exe_name}, context.temp_allocator)
+		if os.is_file(cand) {
+			if abs, aerr := filepath.abs(cand, context.temp_allocator); aerr == nil {
+				stub_path_len = copy(stub_path_buf[:], abs)
+				return
+			}
+			stub_path_len = copy(stub_path_buf[:], cand)
+			return
+		}
+		// Build the stub helper once using the pinned compiler.
+		_ = os.make_directory("build")
+		out_arg := fmt.tprintf("-out:%s", cand)
+		cmd: []string
+		when ODIN_OS == .Windows {
+			odin_bin, has_odin := os.lookup_env("ODIN", context.temp_allocator)
+			if !has_odin || len(odin_bin) == 0 {
+				// Fall back to powershell scripts/odin.ps1.
+				cmd = {"powershell", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", "scripts/odin.ps1", "build", "examples/pdf-view/tests/stub_helper", "-collection:dagda=.", out_arg}
+			} else {
+				cmd = {odin_bin, "build", "examples/pdf-view/tests/stub_helper", "-collection:dagda=.", out_arg}
+			}
+		} else {
+			cmd = {"./scripts/odin.sh", "build", "examples/pdf-view/tests/stub_helper", "-collection:dagda=.", out_arg}
+		}
+		if p, perr := os.process_start({command = cmd}); perr == nil {
+			_, _ = os.process_wait(p, 60 * time.Second)
+		}
+		if os.is_file(cand) {
+			if abs, aerr := filepath.abs(cand, context.temp_allocator); aerr == nil {
+				stub_path_len = copy(stub_path_buf[:], abs)
+			} else {
+				stub_path_len = copy(stub_path_buf[:], cand)
+			}
+		}
+	})
+	path := string(stub_path_buf[:stub_path_len])
+	testing.expect(t, len(path) > 0 && os.is_file(path), "stub helper must be available for dagda/pdf tests")
+	return path
+}
+
+@(private = "file")
+drain_until :: proc(pool: ^sdlhost.Task_Pool, pred: proc(ctx: rawptr) -> bool, ctx: rawptr, timeout := 5 * time.Second) -> bool {
+	start := time.tick_now()
+	for time.tick_since(start) < timeout {
+		_ = sdlhost.task_pool_drain(pool)
+		if pred(ctx) {
+			return true
+		}
+		time.sleep(2 * time.Millisecond)
+	}
+	_ = sdlhost.task_pool_drain(pool)
+	return pred(ctx)
+}
+
+@(private = "file")
+drain_idle :: proc(pool: ^sdlhost.Task_Pool, timeout := 5 * time.Second) {
+	start := time.tick_now()
+	for time.tick_since(start) < timeout {
+		_ = sdlhost.task_pool_drain(pool)
+		if !sdlhost.task_pool_busy(pool) && !g_client.in_flight && len(g_client.queue) == 0 {
+			return
+		}
+		time.sleep(2 * time.Millisecond)
+	}
+}
+
+@(private = "file")
+clear_stub_env :: proc() {
+	_ = os.unset_env("DAGDA_PDF_STUB_MODE")
+	_ = os.unset_env("DAGDA_PDF_STUB_HANG_ONCE")
+	_ = os.unset_env("DAGDA_PDF_STUB_CRASH_ONCE")
+	_ = os.unset_env("DAGDA_PDF_STUB_CORRUPT_ONCE")
+	_ = os.unset_env("DAGDA_PDF_STUB_DELAY_MS")
+}
+
+@(private = "file")
+Open_Result :: struct {
+	called: bool,
+	doc:    Doc,
+	err:    Error,
+}
+
+@(private = "file")
+on_open_cb :: proc(doc: Doc, err: Error, user: rawptr) {
+	r := (^Open_Result)(user)
+	r.called = true
+	r.doc = doc
+	r.err = err
+}
+
+@(private = "file")
+Render_Result :: struct {
+	called: bool,
+	req:    Request_Id,
+	width:  u32,
+	height: u32,
+	rgba:   []u8,
+	err:    Error,
+}
+
+@(private = "file")
+on_render_cb :: proc(req: Request_Id, width, height: u32, rgba: []u8, err: Error, user: rawptr) {
+	r := (^Render_Result)(user)
+	r.called = true
+	r.req = req
+	r.width = width
+	r.height = height
+	r.rgba = rgba
+	r.err = err
+}
+
+@(test)
+test_pdf_open_render_close_and_cached_metadata :: proc(t: ^testing.T) {
+	sync.mutex_guard(&test_serial_mu)
+	clear_stub_env()
+	defer clear_stub_env()
+
+	stub := get_stub_helper(t)
+	pool: sdlhost.Task_Pool
+	sdlhost.task_pool_init(&pool, 4)
+	defer {
+		shutdown()
+		sdlhost.task_pool_destroy(&pool)
+	}
+	set_task_pool_for_test(&pool)
+	set_helper_path_for_test(stub, true)
+
+	ores: Open_Result
+	req := open("examples/pdf-view/tests/fixtures/sample.pdf", on_open_cb, &ores)
+	testing.expect(t, req != 0)
+	ok := drain_until(&pool, proc(p: rawptr) -> bool { return (^Open_Result)(p).called }, &ores)
+	testing.expect(t, ok, "open should complete")
+	testing.expect_value(t, ores.err, Error.None)
+	testing.expect(t, ores.doc != 0)
+
+	// Cached metadata: no IPC.
+	testing.expect_value(t, page_count(ores.doc), 3)
+	s0 := page_size(ores.doc, 0)
+	s1 := page_size(ores.doc, 1)
+	s2 := page_size(ores.doc, 2)
+	testing.expect_value(t, s0.width, f32(400))
+	testing.expect_value(t, s0.height, f32(300))
+	testing.expect_value(t, s1.width, f32(300))
+	testing.expect_value(t, s1.height, f32(450))
+	testing.expect_value(t, s2.width, f32(500))
+	testing.expect_value(t, s2.height, f32(250))
+
+	// Render page 0 at scale 1.0 -> 400x300 RGBA8.
+	rres: Render_Result
+	rreq := render(ores.doc, 0, 1.0, on_render_cb, &rres)
+	testing.expect(t, rreq != 0)
+	rok := drain_until(&pool, proc(p: rawptr) -> bool { return (^Render_Result)(p).called }, &rres)
+	testing.expect(t, rok, "render should complete")
+	defer free_pixels(rres.rgba)
+
+	testing.expect_value(t, rres.err, Error.None)
+	testing.expect_value(t, rres.req, rreq)
+	testing.expect_value(t, rres.width, u32(400))
+	testing.expect_value(t, rres.height, u32(300))
+	testing.expect_value(t, len(rres.rgba), 400 * 300 * 4)
+
+	// Verify known red rectangle at top-down (60, 60) -> ~(220, 40, 40, 255).
+	off := (60 * 400 + 60) * 4
+	testing.expect_value(t, rres.rgba[off + 0], u8(220))
+	testing.expect_value(t, rres.rgba[off + 1], u8(40))
+	testing.expect_value(t, rres.rgba[off + 2], u8(40))
+	testing.expect_value(t, rres.rgba[off + 3], u8(255))
+
+	// Encrypted PDF returns Password_Required cleanly.
+	eres: Open_Result
+	_ = open("examples/pdf-view/tests/fixtures/encrypted.pdf", on_open_cb, &eres)
+	testing.expect(t, drain_until(&pool, proc(p: rawptr) -> bool { return (^Open_Result)(p).called }, &eres))
+	testing.expect_value(t, eres.err, Error.Password_Required)
+
+	// Missing file returns Not_Found cleanly.
+	nres: Open_Result
+	_ = open("examples/pdf-view/tests/fixtures/does-not-exist.pdf", on_open_cb, &nres)
+	testing.expect(t, drain_until(&pool, proc(p: rawptr) -> bool { return (^Open_Result)(p).called }, &nres))
+	testing.expect_value(t, nres.err, Error.Not_Found)
+
+	close(ores.doc)
+	testing.expect_value(t, page_count(ores.doc), 0)
+	drain_idle(&pool)
+}
+
+@(test)
+test_pdf_helper_missing :: proc(t: ^testing.T) {
+	sync.mutex_guard(&test_serial_mu)
+	clear_stub_env()
+	defer clear_stub_env()
+
+	pool: sdlhost.Task_Pool
+	sdlhost.task_pool_init(&pool, 2)
+	defer {
+		shutdown()
+		sdlhost.task_pool_destroy(&pool)
+	}
+	set_task_pool_for_test(&pool)
+	set_helper_path_for_test("", true)
+
+	ores: Open_Result
+	_ = open("examples/pdf-view/tests/fixtures/sample.pdf", on_open_cb, &ores)
+	testing.expect(t, drain_until(&pool, proc(p: rawptr) -> bool { return (^Open_Result)(p).called }, &ores))
+	testing.expect_value(t, ores.doc, Doc(0))
+	testing.expect_value(t, ores.err, Error.Helper_Missing)
+}
+
+@(test)
+test_pdf_queue_serialization_cancel_and_pool_fairness :: proc(t: ^testing.T) {
+	sync.mutex_guard(&test_serial_mu)
+	clear_stub_env()
+	defer clear_stub_env()
+
+	stub := get_stub_helper(t)
+	_ = os.set_env("DAGDA_PDF_STUB_DELAY_MS", "120")
+
+	pool: sdlhost.Task_Pool
+	sdlhost.task_pool_init(&pool, 4)
+	defer {
+		shutdown()
+		sdlhost.task_pool_destroy(&pool)
+	}
+	set_task_pool_for_test(&pool)
+	set_helper_path_for_test(stub, true)
+
+	ores: Open_Result
+	_ = open("examples/pdf-view/tests/fixtures/sample.pdf", on_open_cb, &ores)
+	testing.expect(t, drain_until(&pool, proc(p: rawptr) -> bool { return (^Open_Result)(p).called }, &ores))
+	testing.expect_value(t, ores.err, Error.None)
+
+	// Queue 3 renders: only 1 should be submitted to the pool; 2 remain in g_client.queue.
+	r0, r1, r2: Render_Result
+	req0 := render(ores.doc, 0, 0.5, on_render_cb, &r0)
+	req1 := render(ores.doc, 1, 0.5, on_render_cb, &r1)
+	req2 := render(ores.doc, 2, 0.5, on_render_cb, &r2)
+	testing.expect(t, req0 != 0 && req1 != 0 && req2 != 0)
+	testing.expect(t, g_client.in_flight)
+	testing.expect_value(t, len(g_client.queue), 2)
+
+	// Cancel req1 while still queued: it must be dropped immediately before dispatch.
+	cancel(req1)
+	testing.expect_value(t, len(g_client.queue), 1)
+
+	// Worker-pool fairness: submit an independent non-PDF task while req0 is
+	// sleeping in the helper. It must complete promptly on another pool worker
+	// BEFORE req0 finishes!
+	Other_Job :: struct {
+		done: bool,
+	}
+	other: Other_Job
+	other_tid := sdlhost.task_pool_submit(&pool, {
+		work    = proc(raw: rawptr, _: ^sdlhost.Task_Cancel) {},
+		deliver = proc(_: rawptr, raw: rawptr) -> bool { (^Other_Job)(raw).done = true; return false },
+		job     = &other,
+	})
+	testing.expect(t, other_tid != 0)
+	testing.expect(t, drain_until(&pool, proc(p: rawptr) -> bool { return (^Other_Job)(p).done }, &other, 80 * time.Millisecond),
+		"independent pool task must not be starved by a slow PDF render")
+
+	// Wait for req0 and req2 to finish; req1 must never have been delivered.
+	testing.expect(t, drain_until(&pool, proc(p: rawptr) -> bool { return (^Render_Result)(p).called }, &r2, 5 * time.Second))
+	defer free_pixels(r0.rgba)
+	defer free_pixels(r2.rgba)
+
+	testing.expect(t, r0.called && r0.err == .None)
+	testing.expect(t, !r1.called, "cancelled queued render must never be delivered")
+	testing.expect(t, r2.called && r2.err == .None)
+
+	close(ores.doc)
+	drain_idle(&pool)
+}
+
+@(test)
+test_pdf_crash_and_corrupt_frame_recovery :: proc(t: ^testing.T) {
+	sync.mutex_guard(&test_serial_mu)
+	clear_stub_env()
+	defer clear_stub_env()
+
+	stub := get_stub_helper(t)
+	pool: sdlhost.Task_Pool
+	sdlhost.task_pool_init(&pool, 2)
+	defer {
+		shutdown()
+		sdlhost.task_pool_destroy(&pool)
+	}
+	set_task_pool_for_test(&pool)
+	set_helper_path_for_test(stub, true)
+
+	corrupt_flag := "build/pdf_test_corrupt_flag"
+	crash_flag := "build/pdf_test_crash_flag"
+	_ = os.make_directory("build")
+	_ = os.remove(corrupt_flag)
+	_ = os.remove(crash_flag)
+	defer _ = os.remove(corrupt_flag)
+	defer _ = os.remove(crash_flag)
+	// Set flag-path env vars BEFORE spawning the helper so the child inherits them.
+	_ = os.set_env("DAGDA_PDF_STUB_CORRUPT_ONCE", corrupt_flag)
+	_ = os.set_env("DAGDA_PDF_STUB_CRASH_ONCE", crash_flag)
+
+	// Open a valid document first.
+	ores: Open_Result
+	_ = open("examples/pdf-view/tests/fixtures/sample.pdf", on_open_cb, &ores)
+	testing.expect(t, drain_until(&pool, proc(p: rawptr) -> bool { return (^Open_Result)(p).called }, &ores))
+	testing.expect_value(t, ores.err, Error.None)
+	doc1 := ores.doc
+
+	// Trigger a corrupt frame on the next render (helper stays alive with bad bytes!).
+	_ = os.write_entire_file(corrupt_flag, transmute([]u8)string("1"))
+
+	rres: Render_Result
+	_ = render(doc1, 0, 0.5, on_render_cb, &rres)
+	testing.expect(t, drain_until(&pool, proc(p: rawptr) -> bool { return (^Render_Result)(p).called }, &rres))
+	testing.expect_value(t, rres.err, Error.Helper_Crashed)
+	// Helper must have been killed & reaped (never reused after decode error).
+	testing.expect(t, !helper_is_running(&g_client.helper), "helper must be killed after corrupt frame")
+
+	// Subsequent render on dead doc1 fails cleanly with Helper_Crashed.
+	rres2: Render_Result
+	_ = render(doc1, 0, 0.5, on_render_cb, &rres2)
+	testing.expect(t, drain_until(&pool, proc(p: rawptr) -> bool { return (^Render_Result)(p).called }, &rres2))
+	testing.expect_value(t, rres2.err, Error.Helper_Crashed)
+	close(doc1)
+
+	// Also test mid-reply crash/exit (Truncated).
+	_ = os.write_entire_file(crash_flag, transmute([]u8)string("1"))
+
+	ores_crash: Open_Result
+	_ = open("examples/pdf-view/tests/fixtures/sample.pdf", on_open_cb, &ores_crash)
+	testing.expect(t, drain_until(&pool, proc(p: rawptr) -> bool { return (^Open_Result)(p).called }, &ores_crash))
+	testing.expect_value(t, ores_crash.err, Error.Helper_Crashed)
+	testing.expect(t, !helper_is_running(&g_client.helper))
+
+	// Fresh open respawns a healthy helper and renders cleanly!
+	ores_ok: Open_Result
+	_ = open("examples/pdf-view/tests/fixtures/sample.pdf", on_open_cb, &ores_ok)
+	testing.expect(t, drain_until(&pool, proc(p: rawptr) -> bool { return (^Open_Result)(p).called }, &ores_ok))
+	testing.expect_value(t, ores_ok.err, Error.None)
+	testing.expect_value(t, page_count(ores_ok.doc), 3)
+
+	rres_ok: Render_Result
+	_ = render(ores_ok.doc, 0, 0.5, on_render_cb, &rres_ok)
+	testing.expect(t, drain_until(&pool, proc(p: rawptr) -> bool { return (^Render_Result)(p).called }, &rres_ok))
+	defer free_pixels(rres_ok.rgba)
+	testing.expect_value(t, rres_ok.err, Error.None)
+	testing.expect_value(t, rres_ok.width, u32(200))
+	testing.expect_value(t, rres_ok.height, u32(150))
+
+	close(ores_ok.doc)
+	drain_idle(&pool)
+}
+
+@(test)
+test_pdf_timeout_kill_and_respawn :: proc(t: ^testing.T) {
+	sync.mutex_guard(&test_serial_mu)
+	clear_stub_env()
+	defer clear_stub_env()
+
+	stub := get_stub_helper(t)
+	pool: sdlhost.Task_Pool
+	sdlhost.task_pool_init(&pool, 2)
+	defer {
+		shutdown()
+		sdlhost.task_pool_destroy(&pool)
+	}
+	set_task_pool_for_test(&pool)
+	set_helper_path_for_test(stub, true)
+	set_timeout_ms(200)
+
+	hang_flag := "build/pdf_test_hang_flag"
+	_ = os.make_directory("build")
+	_ = os.write_entire_file(hang_flag, transmute([]u8)string("1"))
+	defer _ = os.remove(hang_flag)
+	_ = os.set_env("DAGDA_PDF_STUB_HANG_ONCE", hang_flag)
+
+	ores_hang: Open_Result
+	_ = open("examples/pdf-view/tests/fixtures/sample.pdf", on_open_cb, &ores_hang)
+	testing.expect(t, drain_until(&pool, proc(p: rawptr) -> bool { return (^Open_Result)(p).called }, &ores_hang, 3 * time.Second))
+	testing.expect_value(t, ores_hang.err, Error.Timed_Out)
+	testing.expect(t, !helper_is_running(&g_client.helper), "timed-out helper must be killed")
+
+	// Next open respawns a fresh helper and succeeds.
+	ores_ok: Open_Result
+	_ = open("examples/pdf-view/tests/fixtures/sample.pdf", on_open_cb, &ores_ok)
+	testing.expect(t, drain_until(&pool, proc(p: rawptr) -> bool { return (^Open_Result)(p).called }, &ores_ok, 3 * time.Second))
+	testing.expect_value(t, ores_ok.err, Error.None)
+	testing.expect_value(t, page_count(ores_ok.doc), 3)
+
+	close(ores_ok.doc)
+	drain_idle(&pool)
+}
+
+@(test)
+test_pdf_shutdown_while_hung_in_flight :: proc(t: ^testing.T) {
+	sync.mutex_guard(&test_serial_mu)
+	clear_stub_env()
+	defer clear_stub_env()
+
+	stub := get_stub_helper(t)
+	_ = os.set_env("DAGDA_PDF_STUB_MODE", "hang_open")
+
+	pool: sdlhost.Task_Pool
+	sdlhost.task_pool_init(&pool, 2)
+	set_task_pool_for_test(&pool)
+	set_helper_path_for_test(stub, true)
+	set_timeout_ms(10_000)
+
+	ores: Open_Result
+	_ = open("examples/pdf-view/tests/fixtures/sample.pdf", on_open_cb, &ores)
+	// Give the worker a moment to spawn the helper and enter the read wait.
+	time.sleep(50 * time.Millisecond)
+
+	start := time.tick_now()
+	shutdown()
+	sdlhost.task_pool_destroy(&pool)
+	elapsed := time.tick_since(start)
+	testing.expect(t, elapsed < 2 * time.Second, "shutdown must abort hung helper promptly")
+	testing.expect(t, !ores.called, "shutdown must drop undelivered callbacks")
+}

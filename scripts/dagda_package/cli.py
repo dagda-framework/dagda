@@ -17,6 +17,10 @@ def _common(p: argparse.ArgumentParser) -> None:
     p.add_argument("--version", help="override the manifest version, e.g. from a git tag")
     p.add_argument("--update", action="store_true", help="also write this platform's update artifact and its "
                    "update-<platform>.json fragment for update-manifest (docs/updates.md)")
+    p.add_argument("--with-pdf", action="store_true", help="bundle the dagda-pdf-render helper, the pinned "
+                   "PDFium shared library, and LICENSES/pdfium/ notices")
+    p.add_argument("--pdf-helper", help="prebuilt dagda-pdf-render helper (default: built from tools/dagda-pdf-render)")
+    p.add_argument("--pdfium-dir", help="directory holding the pinned PDFium library (default: .tools/pdfium-<version>)")
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -153,10 +157,13 @@ def main(argv: list[str] | None = None) -> int:
         _require_host(args.cmd)
         out = prepare_out(Path(args.out))
         result: dict = {}
+        pdf_helper = Path(args.pdf_helper).resolve() if args.pdf_helper else None
+        pdfium_dir = Path(args.pdfium_dir).resolve() if args.pdfium_dir else None
         if args.cmd == "linux":
             from .linux import package
             result = package(m, binary, out, appimage=not args.no_appimage,
-                    tools_dir=Path(args.tools_dir) if args.tools_dir else None)
+                    tools_dir=Path(args.tools_dir) if args.tools_dir else None,
+                    with_pdf=args.with_pdf, pdf_helper=pdf_helper, pdfium_dir=pdfium_dir)
         elif args.cmd == "macos":
             from .macos import package
             identity = args.sign_identity or env_value("DAGDA_MACOS_SIGN_IDENTITY") or "-"
@@ -166,7 +173,8 @@ def main(argv: list[str] | None = None) -> int:
                     hardened_runtime=False if args.no_hardened_runtime else None,
                     entitlements=Path(args.entitlements) if args.entitlements else None,
                     dmg=not args.no_dmg, do_notarize=args.notarize,
-                    notarize_profile=args.notary_profile or env_value("DAGDA_NOTARY_PROFILE"))
+                    notarize_profile=args.notary_profile or env_value("DAGDA_NOTARY_PROFILE"),
+                    with_pdf=args.with_pdf, pdf_helper=pdf_helper, pdfium_dir=pdfium_dir)
         elif args.cmd == "windows":
             from .windows import package
             result = package(m, binary, out, dll_dirs=[Path(d) for d in args.dll_dir],
@@ -176,7 +184,8 @@ def main(argv: list[str] | None = None) -> int:
                     with_setup_ui=not args.no_setup_ui,
                     cert_sha1=args.sign_cert_sha1 or env_value("DAGDA_WINDOWS_SIGN_SHA1"),
                     sign_command_json=env_value("DAGDA_WINDOWS_SIGN_COMMAND"),
-                    timestamp_url=args.timestamp_url or env_value("DAGDA_TIMESTAMP_URL"))
+                    timestamp_url=args.timestamp_url or env_value("DAGDA_TIMESTAMP_URL"),
+                    with_pdf=args.with_pdf, pdf_helper=pdf_helper, pdfium_dir=pdfium_dir)
         if args.update:
             _write_update(args.cmd, m, out, result)
     except PackagingError as e:

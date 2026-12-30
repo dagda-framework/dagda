@@ -25,6 +25,7 @@ from pathlib import Path
 from .icons import write_icns
 from .manifest import Manifest
 from .notices import add_static_notices
+from . import pdf as pdf_mod
 from .util import PackagingError, copy_file, env_value, fresh_dir, log, make_writable, remove_output, run, write_text
 
 SYSTEM_PREFIXES = ("/usr/lib/", "/System/")
@@ -202,6 +203,25 @@ def check_bundle(app: Path) -> None:
     log(f"checked {app.name}: every dylib reference stays inside the bundle or the OS")
 
 
+def _rewrite_pdf_helper(helper_dst: Path, pdfium_dst: Path) -> None:
+    make_writable(pdfium_dst)
+    run(["install_name_tool", "-id", f"@rpath/{pdfium_dst.name}", pdfium_dst], quiet=True)
+    for rp in _rpaths(pdfium_dst):
+        if not rp.startswith(("@executable_path", "@loader_path")):
+            run(["install_name_tool", "-delete_rpath", rp, pdfium_dst], quiet=True)
+
+    make_writable(helper_dst)
+    names = parse_otool_l(run(["otool", "-L", helper_dst], capture=True, quiet=True).stdout)
+    for name in names:
+        if Path(name).name == pdfium_dst.name:
+            new = f"@executable_path/{pdfium_dst.name}"
+            if name != new:
+                run(["install_name_tool", "-change", name, new, helper_dst], quiet=True)
+    for rp in _rpaths(helper_dst):
+        if not rp.startswith(("@executable_path", "@loader_path")):
+            run(["install_name_tool", "-delete_rpath", rp, helper_dst], quiet=True)
+
+
 def codesign(app: Path, identity: str, keychain: str | None, timestamp: bool,
              hardened_runtime: bool, entitlements: Path | None, secrets: list[str]) -> None:
     base = ["codesign", "--force", "--sign", identity]
@@ -209,9 +229,31 @@ def codesign(app: Path, identity: str, keychain: str | None, timestamp: bool,
         base += ["--keychain", keychain]
     if identity != "-":
         base += ["--timestamp"] if timestamp else ["--timestamp=none"]
-    # Sign inside-out: nested code first, then the bundle seals it.
+    # Sign inside-out: nested libraries and helper executables first, then the bundle seals it.
     for lib in sorted((app / "Contents" / "Frameworks").glob("*.dylib")):
         run(base + [lib], secrets=secrets)
+    macos_dir = app / "Contents" / "MacOS"
+    if macos_dir.is_dir():
+        main_exe: str | None = None
+        plist_path = app / "Contents" / "Info.plist"
+        if plist_path.is_file():
+            try:
+                main_exe = plistlib.loads(plist_path.read_bytes()).get("CFBundleExecutable")
+            except Exception:
+                main_exe = None
+        for lib in sorted(macos_dir.glob("*.dylib")):
+            run(base + [lib], secrets=secrets)
+        helper_cmd = list(base)
+        if hardened_runtime:
+            helper_cmd += ["--options", "runtime"]
+        for entry in sorted(macos_dir.iterdir()):
+            if not entry.is_file() or entry.suffix == ".dylib":
+                continue
+            if main_exe is not None and entry.name == main_exe:
+                continue
+            if main_exe is None and entry.name != pdf_mod.helper_name("macos"):
+                continue
+            run(helper_cmd + [entry], secrets=secrets)
     outer = list(base)
     if hardened_runtime:
         outer += ["--options", "runtime"]
@@ -272,7 +314,8 @@ def notarize(path: Path, profile: str | None, keychain: str | None) -> None:
 def package(m: Manifest, binary: Path, out: Path, *, identity: str = "-", keychain: str | None = None,
             timestamp: bool | None = None, hardened_runtime: bool | None = None,
             entitlements: Path | None = None, dmg: bool = True, notarize_profile: str | None = None,
-            do_notarize: bool = False) -> dict[str, Path]:
+            do_notarize: bool = False, with_pdf: bool = False,
+            pdf_helper: Path | None = None, pdfium_dir: Path | None = None) -> dict[str, Path]:
     if not binary.is_file():
         raise PackagingError(f"binary not found: {binary}")
     if do_notarize and identity == "-":
@@ -297,10 +340,21 @@ def package(m: Manifest, binary: Path, out: Path, *, identity: str = "-", keycha
     log(f"bundled {len(libs)} dylibs: {', '.join(sorted(libs)) or 'none'}")
     (contents / "Frameworks").mkdir(exist_ok=True)
     _rewrite(app, m, libs)
+    if with_pdf:
+        helper_src = pdf_mod.resolve_pdf_helper(
+            "macos", out / "staging" / pdf_mod.helper_name("macos"), pdf_helper=pdf_helper
+        )
+        pdfium_src = pdf_mod.pdfium_library_path("macos", pdfium_dir=pdfium_dir)
+        helper_dst = copy_file(helper_src, contents / "MacOS" / pdf_mod.helper_name("macos"), 0o755)
+        pdfium_dst = copy_file(Path(os.path.realpath(pdfium_src)), contents / "MacOS" / pdfium_src.name, 0o755)
+        _rewrite_pdf_helper(helper_dst, pdfium_dst)
+        log(f"bundled PDF helper {helper_dst.name} and {pdfium_dst.name}")
     check_bundle(app)
 
     write_icns(m.icons, (contents / "Resources").joinpath(f"{m.executable}.icns"))
     add_static_notices(notices, m, contents / "Resources" / "licenses", "Resources/licenses/", f"MacOS/{m.executable}")
+    if with_pdf:
+        pdf_mod.add_pdf_notices(notices, contents / "Resources" / "licenses", "Resources/licenses/")
     write_text(contents / "Resources" / "THIRD-PARTY.txt", "\n".join(notices) + "\n")
     with open(contents / "Info.plist", "wb") as f:
         plistlib.dump(info_plist(m), f)

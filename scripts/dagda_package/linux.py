@@ -26,6 +26,7 @@ from xml.sax.saxutils import escape
 
 from .manifest import Manifest
 from .notices import add_static_notices
+from . import pdf as pdf_mod
 from .util import PackagingError, copy_file, fresh_dir, log, remove_output, run, write_text
 
 # Libraries the host system must provide; everything else the app links
@@ -308,7 +309,8 @@ def _fill(template: str, m: Manifest) -> str:
 
 
 def package(m: Manifest, binary: Path, out: Path, *, appimage: bool = True,
-            tools_dir: Path | None = None) -> dict[str, Path]:
+            tools_dir: Path | None = None, with_pdf: bool = False,
+            pdf_helper: Path | None = None, pdfium_dir: Path | None = None) -> dict[str, Path]:
     if not binary.is_file():
         raise PackagingError(f"binary not found: {binary}")
     patchelf = _which("patchelf")
@@ -346,6 +348,17 @@ def package(m: Manifest, binary: Path, out: Path, *, appimage: bool = True,
     if "$ORIGIN" not in rp.split(":"):
         run([patchelf, "--set-rpath", "$ORIGIN" + (":" + rp if rp else ""), exe], quiet=True)
 
+    if with_pdf:
+        helper_src = pdf_mod.resolve_pdf_helper(
+            "linux", out / "staging" / pdf_mod.helper_name("linux"), pdf_helper=pdf_helper
+        )
+        pdfium_src = pdf_mod.pdfium_library_path("linux", pdfium_dir=pdfium_dir)
+        helper_dst = copy_file(helper_src, app_dir / pdf_mod.helper_name("linux"), 0o755)
+        pdfium_dst = copy_file(Path(os.path.realpath(pdfium_src)), app_dir / pdfium_src.name, 0o755)
+        run([patchelf, "--set-rpath", "$ORIGIN", helper_dst], quiet=True)
+        run([patchelf, "--set-rpath", "$ORIGIN", pdfium_dst], quiet=True)
+        log(f"bundled PDF helper {helper_dst.name} and {pdfium_dst.name}")
+
     fonts = find_fonts(m.linux_fonts)
     for f in fonts:
         copy_file(f, app_dir / "fonts" / f.name, 0o644)
@@ -363,6 +376,8 @@ def package(m: Manifest, binary: Path, out: Path, *, appimage: bool = True,
     for size, png in m.icons.items():
         copy_file(png, stage / "share" / "icons" / "hicolor" / f"{size}x{size}" / "apps" / f"{m.id}.png", 0o644)
     add_static_notices(notices, m, doc_dir / "licenses", f"share/doc/{m.id}/licenses/", m.executable)
+    if with_pdf:
+        pdf_mod.add_pdf_notices(notices, doc_dir / "licenses", f"share/doc/{m.id}/licenses/")
     write_text(doc_dir / "THIRD-PARTY.txt", "\n".join(notices) + "\n")
     write_text(stage / "install.sh", _fill(INSTALL_SH, m), 0o755)
     write_text(stage / "uninstall.sh", _fill(UNINSTALL_SH, m), 0o755)

@@ -28,6 +28,7 @@ from collections.abc import Callable
 from pathlib import Path
 
 from . import pe
+from . import pdf as pdf_mod
 from .icons import write_ico
 from .manifest import Manifest
 from .notices import add_static_notices
@@ -342,7 +343,8 @@ def _sign(cmd: list[str], f: Path, secrets: list[str]) -> None:
 def package(m: Manifest, binary: Path, out: Path, *, dll_dirs: list[Path], installer: bool = True,
             setup_stub: Path | None = None, setup_ui: Path | None = None, with_setup_ui: bool = True,
             cert_sha1: str | None = None, sign_command_json: str | None = None,
-            timestamp_url: str | None = None) -> dict[str, Path]:
+            timestamp_url: str | None = None, with_pdf: bool = False,
+            pdf_helper: Path | None = None, pdfium_dir: Path | None = None) -> dict[str, Path]:
     if not binary.is_file():
         raise PackagingError(f"binary not found: {binary}")
     top = f"{m.executable}-{m.version}-windows-x64"
@@ -350,6 +352,19 @@ def package(m: Manifest, binary: Path, out: Path, *, dll_dirs: list[Path], insta
     exe = copy_file(binary, stage / f"{m.executable}.exe", 0o755)
     search = [binary.parent, *dll_dirs, *vc_redist_dirs()]
     dlls = dll_closure(binary, search)
+    if with_pdf:
+        helper_src = pdf_mod.resolve_pdf_helper(
+            "windows", out / "staging" / pdf_mod.helper_name("windows"), pdf_helper=pdf_helper
+        )
+        pdfium_src = pdf_mod.pdfium_library_path("windows", pdfium_dir=pdfium_dir)
+        helper_dst = copy_file(helper_src, stage / pdf_mod.helper_name("windows"), 0o755)
+        pdfium_dst = copy_file(pdfium_src, stage / pdfium_src.name, 0o755)
+        log(f"bundled PDF helper {helper_dst.name} and {pdfium_dst.name}")
+        pdf_search = [stage, helper_src.parent, pdfium_src.parent, *search]
+        for extra_bin in (helper_dst, pdfium_dst):
+            for key, src in dll_closure(extra_bin, pdf_search).items():
+                if key != pdfium_dst.name.lower() and key not in dlls:
+                    dlls[key] = src
     notices = [f"{m.name} {m.version} bundles the following third-party files.", ""]
     for key, src in sorted(dlls.items()):
         copy_file(src, stage / src.name, 0o755)
@@ -369,6 +384,8 @@ def package(m: Manifest, binary: Path, out: Path, *, dll_dirs: list[Path], insta
     icon = f"{m.executable}.ico"
     write_ico(m.icons, stage / icon)
     add_static_notices(notices, m, stage / "licenses", "licenses/", f"{m.executable}.exe")
+    if with_pdf:
+        pdf_mod.add_pdf_notices(notices, stage / "licenses", "licenses/")
     write_text(stage / "THIRD-PARTY.txt", "\n".join(notices) + "\n")
     system_dir = Path(os.environ.get("SystemRoot", r"C:\Windows")) / "System32" if os.name == "nt" else None
     problems = check_folder(stage, system_dir)
