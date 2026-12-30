@@ -58,3 +58,7 @@ Apple Silicon macOS and Windows x64 have no native benchmark samples in this dat
 ## Code view 100,000-line frame budget
 
 [code-view](code-view/README.md) documents the 16.67 ms p95 frame budget enforced in CI for cold jumps, scrolling, one-line edits, and unclosed block-comment edits on a 100,000-line syntax-highlighted file (#409).
+
+## CI performance budgets
+
+[Performance budgets](../perf-budgets.md) documents the repository budgets in `perf/budgets.json`, the pull-request gate (`perf/check_budgets.py`) run in `linux-tools`, and the deliberate slowdown test (#172).

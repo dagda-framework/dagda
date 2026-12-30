@@ -344,11 +344,50 @@ test_diagnostics_driver_permissions_enforcement :: proc(t: ^testing.T) {
 	log_buffer_push(&nodrv_buf, .Info, "ignored", "app", 0, 1)
 	testing.expect_value(t, len(nodrv_buf.entries), 0)
 	nodrv_h: Host
+	perf_note_scroll_move(&nodrv_h)
 	perf_finish_build(&nodrv_h, 100, 50)
 	perf_finish_present(&nodrv_h, 100, 50)
 	testing.expect_value(t, len(nodrv_h.perf.frames), 0)
 	testing.expect_value(t, len(nodrv_h.perf.prev_elements), 0)
 	testing.expect_value(t, len(nodrv_h.perf.prev_index), 0)
+}
+
+@(test)
+test_perf_scroll_moved_distinguishes_moves_from_rebuilds :: proc(t: ^testing.T) {
+	h: Host
+	h.perf.enabled = true
+	defer perf_destroy(&h.perf)
+
+	// 1. Full rebuild frame: paint_only=false, scroll_moved=false.
+	h.frame_serial = 1
+	perf_finish_build(&h, 10_000, 5_000)
+	perf_finish_present(&h, 2_000, 1_000)
+
+	// 2. Scroll-moved frame (no rebuild): paint_only=true, scroll_moved=true.
+	perf_note_scroll_move(&h)
+	perf_finish_present(&h, 1_500, 500)
+
+	// 3. Plain paint-only frame: paint_only=true, scroll_moved=false.
+	perf_finish_present(&h, 1_000, 500)
+
+	// 4. Scroll move superseded by a rebuild before present: scroll_moved=false.
+	perf_note_scroll_move(&h)
+	h.frame_serial = 2
+	perf_finish_build(&h, 8_000, 4_000)
+	perf_finish_present(&h, 2_000, 1_000)
+
+	testing.expect_value(t, h.perf.count, 4)
+	testing.expect(t, !h.perf.frames[0].paint_only && !h.perf.frames[0].scroll_moved)
+	testing.expect(t, h.perf.frames[1].paint_only && h.perf.frames[1].scroll_moved)
+	testing.expect(t, h.perf.frames[2].paint_only && !h.perf.frames[2].scroll_moved)
+	testing.expect(t, !h.perf.frames[3].paint_only && !h.perf.frames[3].scroll_moved)
+
+	srv: driver.Server
+	testing.expect_value(t, perf_register_ops(&srv, &h), driver.Host_Op_Error.None)
+	reply, _ := driver.server_dispatch_line(&srv, {}, nil, nil, {}, false, `{"op":"perf","limit":4}`, nil)
+	defer delete(reply)
+	testing.expect(t, strings.contains(reply, `"paint_only":true,"scroll_moved":true`))
+	testing.expect(t, strings.contains(reply, `"paint_only":false,"scroll_moved":false`))
 }
 
 @(test)

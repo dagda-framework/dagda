@@ -848,6 +848,8 @@ main :: proc() {
 		run_dashboard(3000, true, samples, false)
 	case "dashboard-3000-hover":
 		run_dashboard(3000, false, samples, false, hover_only = true)
+	case "dashboard-300-app":
+		os.exit(run_dashboard_app(300, os.args[2:]))
 	case "dashboard-3000-app":
 		os.exit(run_dashboard_app(3000, os.args[2:]))
 	case "scroll-1m":

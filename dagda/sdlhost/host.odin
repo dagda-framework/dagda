@@ -5311,7 +5311,7 @@ host_dispatch_window_event_inner :: proc(
 		if menu_is_open(&h.menu) || control_popup_is_open(h) {
 			return true, has_next
 		}
-		scroll_consumed, scroll_ok := scroll_handle_wheel(h, ev, defer_rebuild = true)
+		scroll_consumed, scroll_ok := scroll_handle_wheel(h, ev, defer_rebuild = !PERF_TEST_SLOWDOWN)
 		if !scroll_ok {
 			return false, false
 		}
