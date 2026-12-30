@@ -893,6 +893,13 @@ jobs:
       - name: Install the pinned PDFium library (#521)
         run: bash scripts/setup-pdfium.sh
 
+      - name: Test the out-of-process PDF rendering helper (#521)
+        run: |
+          ./scripts/odin.sh test tools/dagda-pdf-render -collection:dagda=. -define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true
+          ./scripts/odin.sh check tools/dagda-pdf-render -collection:dagda=. -target:darwin_arm64
+          ./scripts/odin.sh check tools/dagda-pdf-render -collection:dagda=. -target:windows_amd64
+          python3 tools/dagda-pdf-render/tests/helper_test.py
+
       - name: Link a js_wasm32 consumer of Dagda core
         run: |
           ./scripts/odin.sh build tests/js-wasm32-consumer -collection:dagda=. -target:js_wasm32 -out:"$RUNNER_TEMP/dagda-consumer.wasm"
@@ -1516,6 +1523,11 @@ jobs:
           # The in-window inspector's tests (#184), in a development build.
           ./scripts/odin.sh test dagda/sdlhost -collection:dagda=. -define:DAGDA_INSPECTOR=true -define:DAGDA_SOURCE_LOCATIONS=true -define:ODIN_TEST_NAMES=sdlhost.test_inspector_picks_without_touching_the_app,sdlhost.test_inspector_shortcut_leaves_a_composition_alone,sdlhost.test_inspector_set_refuses_during_a_composition,sdlhost.test_inspector_restarts_text_input_only_for_a_live_field,sdlhost.test_inspector_driver_ops,sdlhost.test_inspector_short_path,sdlhost.test_inspector_pick_follows_rotated_hit_testing
 
+      - name: Test the out-of-process PDF rendering helper (#521)
+        run: |
+          ./scripts/odin.sh test tools/dagda-pdf-render -collection:dagda=. -define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true
+          python3 tools/dagda-pdf-render/tests/helper_test.py
+
       - name: Run the spell-check acceptance test and the NSSpellChecker smoke (#158)
         timeout-minutes: 10
         env:
@@ -1815,6 +1827,13 @@ jobs:
           & ./scripts/odin.ps1 test dagda "-collection:dagda=."
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           & ./scripts/odin.ps1 test dagda/pdf/proto "-collection:dagda=." "-define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true"
+
+      - name: Test the out-of-process PDF rendering helper (#521)
+        shell: pwsh
+        run: |
+          & ./scripts/odin.ps1 test tools/dagda-pdf-render "-collection:dagda=." "-define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          python tools/dagda-pdf-render/tests/helper_test.py
 
       - name: Test Windows local driver transport
         shell: pwsh
