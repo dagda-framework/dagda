@@ -1,6 +1,8 @@
 #+build windows
 package pdf
 
+import "core:crypto"
+import "core:encoding/hex"
 import "core:fmt"
 import "core:io"
 import "core:strings"
@@ -10,10 +12,31 @@ import "core:time"
 import "dagda:dagda/pdf/proto"
 import "dagda:dagda/sdlhost"
 
+foreign import advapi32_pdf "system:Advapi32.lib"
+
+@(default_calling_convention = "system")
+foreign advapi32_pdf {
+	ConvertSidToStringSidW :: proc(
+		Sid:       rawptr,
+		StringSid: ^win32.wstring,
+	) -> win32.BOOL ---
+
+	ConvertStringSecurityDescriptorToSecurityDescriptorW :: proc(
+		StringSecurityDescriptor: win32.LPCWSTR,
+		StringSDRevision:         win32.DWORD,
+		SecurityDescriptor:       ^win32.PSECURITY_DESCRIPTOR,
+		SecurityDescriptorSize:   ^win32.ULONG,
+	) -> win32.BOOL ---
+}
+
+@(private = "file")
+WIN_SDDL_REVISION_1 :: win32.DWORD(1)
 @(private = "file")
 WIN_PIPE_BUFFER_BYTES :: win32.DWORD(2 * 1024 * 1024) // 2 MiB pipe buffer for large page bitmaps
 @(private = "file")
 WIN_FILE_FLAG_FIRST_PIPE_INSTANCE :: win32.DWORD(0x00080000)
+@(private = "file")
+WIN_PIPE_REJECT_REMOTE_CLIENTS :: win32.DWORD(0x00000008)
 @(private = "file")
 WIN_PROC_THREAD_ATTRIBUTE_HANDLE_LIST :: win32.DWORD_PTR(0x00020002)
 
@@ -134,37 +157,99 @@ quote_win_arg :: proc(arg: string, allocator := context.temp_allocator) -> strin
 	return strings.to_string(b)
 }
 
-// create_overlapped_pipe_pair creates a single-instance named pipe with a
-// 2 MiB buffer: the parent end is opened with FILE_FLAG_OVERLAPPED (not
-// inheritable) for deadline/cancel-aware blocking I/O without sleep-polling,
-// while the child end is a normal synchronous inheritable handle.
+@(private = "file")
+create_owner_only_sd :: proc() -> (sd: win32.PSECURITY_DESCRIPTOR, ok: bool) {
+	tok: win32.HANDLE
+	if !win32.OpenProcessToken(win32.GetCurrentProcess(), win32.TOKEN_QUERY, &tok) {
+		return nil, false
+	}
+	defer win32.CloseHandle(tok)
+
+	needed: win32.DWORD
+	_ = win32.GetTokenInformation(tok, .TokenUser, nil, 0, &needed)
+	if needed == 0 {
+		return nil, false
+	}
+	words := (int(needed) + size_of(uintptr) - 1) / size_of(uintptr)
+	buf, berr := make([]uintptr, words, context.temp_allocator)
+	if berr != nil || len(buf) != words {
+		return nil, false
+	}
+	if !win32.GetTokenInformation(tok, .TokenUser, raw_data(buf), win32.DWORD(words * size_of(uintptr)), &needed) {
+		return nil, false
+	}
+	tu := (^win32.TOKEN_USER)(raw_data(buf))
+	if tu.User.Sid == nil {
+		return nil, false
+	}
+	sid_w: win32.wstring
+	if !ConvertSidToStringSidW(tu.User.Sid, &sid_w) || sid_w == nil {
+		return nil, false
+	}
+	defer win32.LocalFree(rawptr(sid_w))
+
+	sid_str, serr := win32.wstring_to_utf8_alloc(sid_w, -1, context.temp_allocator)
+	if serr != nil || len(sid_str) == 0 {
+		return nil, false
+	}
+	sddl := fmt.tprintf("O:%sD:P(A;;GA;;;%s)", sid_str, sid_str)
+	sddl_w := win32.utf8_to_utf16(sddl, context.temp_allocator)
+	if !ConvertStringSecurityDescriptorToSecurityDescriptorW(cstring16(raw_data(sddl_w)), WIN_SDDL_REVISION_1, &sd, nil) || sd == nil {
+		return nil, false
+	}
+	return sd, true
+}
+
+// create_overlapped_pipe_pair creates a single-instance, local-only,
+// owner-only named pipe with a random name suffix and 2 MiB buffer: the parent
+// end is opened with FILE_FLAG_OVERLAPPED (non-inheritable) for deadline/cancel
+// blocking I/O without sleep-polling, while the child end is synchronous.
 @(private = "file")
 create_overlapped_pipe_pair :: proc(
 	parent_is_writer: bool,
 	suffix:           string,
 ) -> (parent_h: win32.HANDLE, child_h: win32.HANDLE, ok: bool) {
+	sd, sd_ok := create_owner_only_sd()
+	if !sd_ok {
+		return nil, nil, false
+	}
+	defer win32.LocalFree(sd)
+
+	rand_raw: [16]u8
+	crypto.rand_bytes(rand_raw[:])
+	rand_hex := string(hex.encode(rand_raw[:], context.temp_allocator))
+
 	pid := win32.GetCurrentProcessId()
 	seq := sync.atomic_add(&g_win_pipe_seq, 1) + 1
-	name_utf8 := fmt.tprintf(`\\.\pipe\dagda-pdf-%d-%d-%s`, pid, seq, suffix)
+	name_utf8 := fmt.tprintf(`\\.\pipe\dagda-pdf-%d-%d-%s-%s`, pid, seq, rand_hex, suffix)
 	name_w := win32.utf8_to_utf16(name_utf8, context.temp_allocator)
 
+	pipe_sa := win32.SECURITY_ATTRIBUTES{
+		nLength              = size_of(win32.SECURITY_ATTRIBUTES),
+		lpSecurityDescriptor = sd,
+		bInheritHandle       = false, // non-inheritable parent end
+	}
 	open_mode := (parent_is_writer ? win32.PIPE_ACCESS_OUTBOUND : win32.PIPE_ACCESS_INBOUND) |
 		win32.FILE_FLAG_OVERLAPPED | WIN_FILE_FLAG_FIRST_PIPE_INSTANCE
 
 	srv := win32.CreateNamedPipeW(
 		cstring16(raw_data(name_w)),
 		open_mode,
-		win32.PIPE_TYPE_BYTE | win32.PIPE_WAIT,
+		win32.PIPE_TYPE_BYTE | win32.PIPE_WAIT | WIN_PIPE_REJECT_REMOTE_CLIENTS,
 		1,
 		WIN_PIPE_BUFFER_BYTES,
 		WIN_PIPE_BUFFER_BYTES,
 		0,
-		nil, // non-inheritable parent end
+		&pipe_sa,
 	)
 	if srv == nil || srv == win32.INVALID_HANDLE_VALUE {
 		return nil, nil, false
 	}
 
+	// Win32 requires every handle listed in PROC_THREAD_ATTRIBUTE_HANDLE_LIST
+	// to have HANDLE_FLAG_INHERIT set (else CreateProcessW fails with
+	// ERROR_INVALID_PARAMETER); the attribute list itself ensures ONLY the
+	// helper's stdio handles are inherited by the child process.
 	child_sa := win32.SECURITY_ATTRIBUTES{
 		nLength        = size_of(win32.SECURITY_ATTRIBUTES),
 		bInheritHandle = true,

@@ -499,12 +499,95 @@ test_pdf_submit_without_active_pool_returns_zero :: proc(t: ^testing.T) {
 }
 
 @(test)
-test_pdf_cancel_in_flight_aborts_hung_render :: proc(t: ^testing.T) {
+test_pdf_soft_cancel_keeps_helper_alive_and_teardown_aborts :: proc(t: ^testing.T) {
 	sync.mutex_guard(&test_serial_mu)
 	clear_stub_env()
 	defer clear_stub_env()
 
 	stub := get_stub_helper(t)
+	_ = os.set_env("DAGDA_PDF_STUB_DELAY_MS", "120")
+
+	pool: sdlhost.Task_Pool
+	sdlhost.task_pool_init(&pool, 2)
+	set_task_pool_for_test(&pool)
+	set_helper_path_for_test(stub, true)
+	set_timeout_ms(10_000)
+
+	ores: Open_Result
+	_ = open("examples/pdf-view/tests/fixtures/sample.pdf", on_open_cb, &ores)
+	testing.expect(t, drain_until(&pool, proc(p: rawptr) -> bool { return (^Open_Result)(p).called }, &ores))
+	testing.expect_value(t, ores.err, Error.None)
+
+	sync.mutex_lock(&g_client.helper_mu)
+	gen_before := g_client.helper.gen
+	sync.mutex_unlock(&g_client.helper_mu)
+
+	// App cancel on an in-flight render: drops result without killing the helper.
+	rres_canceled: Render_Result
+	creq := render(ores.doc, 0, 0.5, on_render_cb, &rres_canceled)
+	testing.expect(t, creq != 0)
+	time.sleep(30 * time.Millisecond)
+	cancel(creq)
+	drain_idle(&pool, 3 * time.Second)
+	testing.expect(t, !rres_canceled.called, "soft-canceled render callback must not fire")
+
+	sync.mutex_lock(&g_client.helper_mu)
+	still_running := helper_is_running(&g_client.helper)
+	gen_after_cancel := g_client.helper.gen
+	sync.mutex_unlock(&g_client.helper_mu)
+	testing.expect(t, still_running, "app cancel must not kill the helper")
+	testing.expect_value(t, gen_after_cancel, gen_before)
+
+	// Next render on the same doc succeeds on the SAME helper generation.
+	rres_ok: Render_Result
+	_ = render(ores.doc, 0, 0.5, on_render_cb, &rres_ok)
+	testing.expect(t, drain_until(&pool, proc(p: rawptr) -> bool { return (^Render_Result)(p).called }, &rres_ok))
+	defer free_pixels(rres_ok.rgba)
+	testing.expect_value(t, rres_ok.err, Error.None)
+	testing.expect_value(t, rres_ok.width, u32(200))
+	testing.expect_value(t, rres_ok.height, u32(150))
+
+	sync.mutex_lock(&g_client.helper_mu)
+	gen_after_next := g_client.helper.gen
+	sync.mutex_unlock(&g_client.helper_mu)
+	testing.expect_value(t, gen_after_next, gen_before)
+
+	// Pool teardown without explicit pdf.shutdown() must still abort a hung
+	// render promptly via Task_Cancel instead of waiting out the 10 s timeout.
+	hang_flag := "build/pdf_test_teardown_hang_flag"
+	_ = os.make_directory("build")
+	_ = os.write_entire_file(hang_flag, transmute([]u8)string("1"))
+	defer _ = os.remove(hang_flag)
+	_ = os.set_env("DAGDA_PDF_STUB_HANG_ONCE", hang_flag)
+	_ = os.unset_env("DAGDA_PDF_STUB_DELAY_MS")
+
+	// Restart helper so it sees DAGDA_PDF_STUB_HANG_ONCE, then hang on render.
+	sync.mutex_lock(&g_client.helper_mu)
+	helper_kill_and_reap(&g_client.helper)
+	sync.mutex_unlock(&g_client.helper_mu)
+
+	rres_hung: Render_Result
+	hung_req := render(ores.doc, 0, 0.5, on_render_cb, &rres_hung)
+	testing.expect(t, hung_req != 0)
+	time.sleep(80 * time.Millisecond)
+
+	start := time.tick_now()
+	sdlhost.task_pool_destroy(&pool)
+	elapsed := time.tick_since(start)
+	shutdown()
+	testing.expect(t, elapsed < 2 * time.Second, "pool teardown must abort hung helper promptly via Task_Cancel")
+	testing.expect(t, !rres_hung.called)
+}
+
+@(test)
+test_pdf_queued_ops_fail_via_callback_when_pump_submit_fails :: proc(t: ^testing.T) {
+	sync.mutex_guard(&test_serial_mu)
+	clear_stub_env()
+	defer clear_stub_env()
+
+	stub := get_stub_helper(t)
+	_ = os.set_env("DAGDA_PDF_STUB_DELAY_MS", "80")
+
 	pool: sdlhost.Task_Pool
 	sdlhost.task_pool_init(&pool, 2)
 	defer {
@@ -513,42 +596,31 @@ test_pdf_cancel_in_flight_aborts_hung_render :: proc(t: ^testing.T) {
 	}
 	set_task_pool_for_test(&pool)
 	set_helper_path_for_test(stub, true)
-	set_timeout_ms(10_000)
-
-	hang_flag := "build/pdf_test_cancel_hang_flag"
-	_ = os.make_directory("build")
-	_ = os.remove(hang_flag)
-	defer _ = os.remove(hang_flag)
-	_ = os.set_env("DAGDA_PDF_STUB_HANG_ONCE", hang_flag)
 
 	ores: Open_Result
 	_ = open("examples/pdf-view/tests/fixtures/sample.pdf", on_open_cb, &ores)
 	testing.expect(t, drain_until(&pool, proc(p: rawptr) -> bool { return (^Open_Result)(p).called }, &ores))
 	testing.expect_value(t, ores.err, Error.None)
 
-	// Arm hang on the next render, start it, then cancel while hung in IO.
-	_ = os.write_entire_file(hang_flag, transmute([]u8)string("1"))
-	rres_hung: Render_Result
-	hung_req := render(ores.doc, 0, 1.0, on_render_cb, &rres_hung)
-	testing.expect(t, hung_req != 0)
-	time.sleep(50 * time.Millisecond)
+	// Queue 3 renders: req0 is in flight, req1 and req2 are queued with
+	// non-zero Request_Ids already handed to the caller.
+	r0, r1, r2: Render_Result
+	req0 := render(ores.doc, 0, 0.5, on_render_cb, &r0)
+	req1 := render(ores.doc, 1, 0.5, on_render_cb, &r1)
+	req2 := render(ores.doc, 2, 0.5, on_render_cb, &r2)
+	testing.expect(t, req0 != 0 && req1 != 0 && req2 != 0)
+	testing.expect_value(t, len(g_client.queue), 2)
 
-	start := time.tick_now()
-	cancel(hung_req)
-	drain_idle(&pool, 3 * time.Second)
-	elapsed := time.tick_since(start)
-	testing.expect(t, elapsed < 2 * time.Second, "canceling an in-flight hung render must abort IO promptly")
-	testing.expect(t, !rres_hung.called, "canceled render callback must not fire")
-	testing.expect(t, !helper_is_running(&g_client.helper), "canceled stuck helper must be killed")
+	// Simulate submit_task returning 0 when worker_cleanup pumps req1:
+	// neither req1 nor req2 may vanish silently — both callbacks must fire.
+	g_client.test_fail_next_submit = true
 
-	// Next render on the SAME doc respawns a fresh helper and succeeds.
-	rres_ok: Render_Result
-	_ = render(ores.doc, 0, 0.5, on_render_cb, &rres_ok)
-	testing.expect(t, drain_until(&pool, proc(p: rawptr) -> bool { return (^Render_Result)(p).called }, &rres_ok))
-	defer free_pixels(rres_ok.rgba)
-	testing.expect_value(t, rres_ok.err, Error.None)
-	testing.expect_value(t, rres_ok.width, u32(200))
-	testing.expect_value(t, rres_ok.height, u32(150))
+	testing.expect(t, drain_until(&pool, proc(p: rawptr) -> bool { return (^Render_Result)(p).called }, &r2, 5 * time.Second))
+	defer free_pixels(r0.rgba)
+	testing.expect(t, r0.called && r0.err == .None)
+	testing.expect(t, r1.called && r1.err == .Helper_Crashed, "queued req1 must receive an error callback, never vanish")
+	testing.expect(t, r2.called && r2.err == .Helper_Crashed, "queued req2 must receive an error callback, never vanish")
+	testing.expect_value(t, len(g_client.queue), 0)
 
 	close(ores.doc)
 	drain_idle(&pool)

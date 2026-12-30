@@ -132,6 +132,7 @@ Queued_Op :: struct {
 	height:              u32,
 	rgba:                []u8,
 	delivered:           bool,
+	soft_canceled:       bool, // host-thread soft cancel via pdf.cancel(): drop result without killing helper
 }
 
 @(private = "file")
@@ -144,6 +145,7 @@ Client_State :: struct {
 	in_flight:       bool,
 	in_flight_req:   Request_Id,
 	in_flight_task:  sdlhost.Task_Id,
+	in_flight_op:    ^Queued_Op,
 	shutting_down:   bool,
 	queue:           [dynamic]^Queued_Op,
 	docs:            [dynamic]Doc_Entry,
@@ -153,6 +155,7 @@ Client_State :: struct {
 	test_pool:              ^sdlhost.Task_Pool,
 	test_helper_path:       string,
 	test_disable_discovery: bool,
+	test_fail_next_submit:  bool,
 
 	// Worker / shutdown synchronized helper state:
 	helper_mu:  sync.Mutex,
@@ -240,6 +243,10 @@ free_op :: proc(op: ^Queued_Op) {
 
 @(private = "file")
 submit_pool_task :: proc(spec: sdlhost.Task_Spec) -> sdlhost.Task_Id {
+	if g_client.test_fail_next_submit {
+		g_client.test_fail_next_submit = false
+		return 0
+	}
 	if g_client.test_pool != nil {
 		return sdlhost.task_pool_submit(g_client.test_pool, spec)
 	}
@@ -613,6 +620,11 @@ worker_deliver :: proc(_: rawptr, raw: rawptr) -> bool {
 		mark_docs_dead_for_gen(op.died_helper_gen)
 	}
 	apply_reopened_doc_handle(op)
+	if op.soft_canceled {
+		// Result dropped on host thread without killing the helper. If an Open
+		// succeeded, worker_cleanup will enqueue Req_Close because !delivered.
+		return false
+	}
 	op.delivered = true
 
 	switch op.kind {
@@ -696,13 +708,45 @@ worker_cleanup :: proc(_: rawptr, raw: rawptr) {
 			g_client.in_flight = false
 			g_client.in_flight_req = 0
 			g_client.in_flight_task = 0
+			g_client.in_flight_op = nil
 		}
 	}
 
 	free_op(op)
 
 	if same_gen {
-		_ = pump_queue()
+		_ = pump_queue(from_enqueue = false)
+	}
+}
+
+// deliver_submit_failure invokes `op`'s error callback on the host thread when
+// a previously queued op (whose Request_Id was already returned to the caller)
+// cannot be submitted to the task pool. Never frees a queued op silently.
+@(private = "file")
+deliver_submit_failure :: proc(op: ^Queued_Op) {
+	if op == nil {
+		return
+	}
+	kind := op.kind
+	is_open_err := op.is_open_err
+	soft_canceled := op.soft_canceled
+	req_id := op.req_id
+	open_cb := op.open_cb
+	render_cb := op.render_cb
+	user := op.user
+	free_op(op)
+
+	if soft_canceled || kind == .Close {
+		return
+	}
+	if kind == .Open || (kind == .Error_Only && is_open_err) {
+		if open_cb != nil {
+			open_cb(0, .Helper_Crashed, user)
+		}
+	} else {
+		if render_cb != nil {
+			render_cb(req_id, 0, 0, nil, .Helper_Crashed, user)
+		}
 	}
 }
 
@@ -716,7 +760,7 @@ enqueue_op :: proc(op: ^Queued_Op) -> bool {
 	was_idle := !g_client.in_flight
 	_, _ = append(&g_client.queue, op)
 	if was_idle {
-		return pump_queue()
+		return pump_queue(from_enqueue = true)
 	}
 	return true
 }
@@ -744,7 +788,7 @@ enqueue_close :: proc(helper_doc, helper_gen: u64) {
 // pump_queue submits at most ONE PDF task to the sdlhost task pool at a time.
 // Returns true if a task was submitted (or one is already in flight).
 @(private = "file")
-pump_queue :: proc() -> bool {
+pump_queue :: proc(from_enqueue: bool) -> bool {
 	if g_client.in_flight {
 		return true
 	}
@@ -781,13 +825,27 @@ pump_queue :: proc() -> bool {
 			job     = op,
 		})
 		if tid == 0 {
-			// Pool is closing or no active host window: drop cleanly and fail.
-			free_op(op)
+			if from_enqueue {
+				// Synchronous open/render when idle: return 0 to the caller.
+				free_op(op)
+				return false
+			}
+			// Previously queued ops already returned non-zero Request_Ids:
+			// fail `op` and every remaining queued op through their callbacks
+			// rather than dropping them silently.
+			gen := g_client.client_gen
+			deliver_submit_failure(op)
+			for !g_client.shutting_down && g_client.client_gen == gen && len(g_client.queue) > 0 {
+				next_op := g_client.queue[0]
+				ordered_remove(&g_client.queue, 0)
+				deliver_submit_failure(next_op)
+			}
 			return false
 		}
 		g_client.in_flight = true
 		g_client.in_flight_req = op.req_id
 		g_client.in_flight_task = tid
+		g_client.in_flight_op = op
 		return true
 	}
 	return false
@@ -915,8 +973,9 @@ render :: proc(d: Doc, page: int, scale: f32, done: Render_Callback, user: rawpt
 }
 
 // cancel cancels a pending or in-flight `open` or `render` request.
-// Queued requests are dropped immediately before reaching the helper; in-flight
-// requests suppress their completion callback and free any rendered pixels.
+// Queued requests are dropped immediately before reaching the helper. An
+// in-flight request is soft-canceled: the helper finishes cleanly within its
+// deadline (staying alive and in sync) and its result is dropped on delivery.
 // Host thread only.
 cancel :: proc(r: Request_Id) {
 	if r == 0 {
@@ -929,8 +988,8 @@ cancel :: proc(r: Request_Id) {
 			return
 		}
 	}
-	if g_client.in_flight && g_client.in_flight_req == r {
-		cancel_pool_task(g_client.in_flight_task)
+	if g_client.in_flight && g_client.in_flight_req == r && g_client.in_flight_op != nil {
+		g_client.in_flight_op.soft_canceled = true
 	}
 }
 
@@ -975,6 +1034,8 @@ shutdown :: proc() {
 	g_client.in_flight = false
 	g_client.in_flight_req = 0
 	g_client.in_flight_task = 0
+	g_client.in_flight_op = nil
+	g_client.test_fail_next_submit = false
 
 	for op in g_client.queue {
 		free_op(op)

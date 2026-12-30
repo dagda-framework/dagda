@@ -85,9 +85,11 @@ set_max_pixels :: proc(max_pixels: u64)
   shared task pool at a time**. A slow page render (up to the timeout) never
   starves other background tasks in the app.
 - Cancelling a queued request with `pdf.cancel(req)` drops it before it ever
-  reaches the helper. Cancelling an in-flight request interrupts helper pipe
-  I/O promptly (killing a stuck helper instead of waiting out the 10 s timeout),
-  suppresses its callback, and frees any rendered pixels automatically.
+  reaches the helper. Cancelling an in-flight request soft-cancels it: the
+  helper finishes cleanly within its deadline without being killed or losing
+  open documents, and its result is dropped and freed automatically.
+- `pdf.shutdown()` (and window/pool teardown) aborts in-flight helper pipe I/O
+  promptly instead of waiting out the 10 s timeout.
 - On POSIX, `dagda/pdf` suppresses `SIGPIPE` without altering the process-wide
   signal disposition (`F_SETNOSIGPIPE` on macOS; worker-thread-local blocking
   on Linux), so child processes launched by the app inherit the normal

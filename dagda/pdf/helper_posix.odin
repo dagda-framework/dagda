@@ -55,22 +55,23 @@ helper_kill_externally_for_test :: proc(h: ^Helper_Proc) {
 }
 
 // helper_is_alive checks whether a previously spawned helper process is still
-// running (non-blocking waitpid with WNOHANG). If the helper exited while idle,
-// its handles are closed, h.running becomes false, and this returns false.
+// running via non-blocking os.process_wait(h.proc_h, 0), which closes the
+// Linux pidfd once reaped. ECHILD (e.g. an app ignoring SIGCHLD) is treated as
+// unknown rather than dead so we don't respawn on every request.
 @(private = "package")
 helper_is_alive :: proc(h: ^Helper_Proc) -> bool {
 	if h == nil || !h.running {
 		return false
 	}
-	status: c.int
-	rc := posix.waitpid(posix.pid_t(h.proc_h.pid), &status, {.NOHANG})
-	if rc == 0 {
+	_, err := os.process_wait(h.proc_h, 0)
+	if err == .Timeout {
 		return true
 	}
-	if rc < 0 && posix.errno() == .EINTR {
+	if err == os.Platform_Error(posix.Errno.ECHILD) {
 		return true
 	}
-	// Process has already exited (reaped by waitpid above) or is gone.
+	// err == nil means the child exited and os.process_wait reaped it and
+	// closed its pidfd. Any other error (e.g. ESRCH) also means it is gone.
 	h.running = false
 	if h.stdin_w != nil {
 		_ = os.close(h.stdin_w)
