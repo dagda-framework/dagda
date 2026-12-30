@@ -890,6 +890,24 @@ jobs:
       - name: Install SDL3, FreeType, fonts, the Odin compiler and dagda-client
         uses: ./.github/actions/linux-setup
 
+      - name: Check performance budgets (#172)
+        timeout-minutes: 5
+        env:
+          SDL_VIDEODRIVER: dummy
+          SDL_AUDIODRIVER: dummy
+          NO_AT_BRIDGE: "1"
+        run: |
+          python3 perf/check_budgets.py --platform linux-x86_64 --out-json build/perf-budget-results.json
+          python3 perf/tests/test_check_budgets.py
+
+      - name: Upload performance budget results on failure (#172)
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: perf-budget-results
+          if-no-files-found: ignore
+          path: build/perf-budget-results.json
+
       - name: Install the pinned PDFium library (#521)
         run: bash scripts/setup-pdfium.sh
 

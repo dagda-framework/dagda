@@ -1,0 +1,101 @@
+{
+  "format": 1,
+  "platforms": {
+    "linux-x86_64": {
+      "runner": "ubuntu-latest (GitHub Actions)",
+      "baseline_commit": "715bf12",
+      "measured_runs": 5,
+      "metrics": [
+        {
+          "metric": "counter_binary_bytes",
+          "scenario": "build examples/counter with ./scripts/odin.sh build examples/counter -collection:dagda=.",
+          "kind": "count",
+          "baseline": 10558520,
+          "limit": 11086446,
+          "margin_pct": 5,
+          "unit": "bytes"
+        },
+        {
+          "metric": "counter_snap_elements",
+          "scenario": "examples/counter --snap --tree (360x180)",
+          "kind": "exact",
+          "baseline": 2,
+          "limit": 2,
+          "unit": "elements"
+        },
+        {
+          "metric": "counter_snap_frames",
+          "scenario": "examples/counter --snap --tree (360x180)",
+          "kind": "count",
+          "baseline": 2,
+          "limit": 2,
+          "margin_add": 0,
+          "unit": "frames"
+        },
+        {
+          "metric": "gui_bench_300_snap_elements",
+          "scenario": "benchmarks/gui-bench dashboard-300-app --snap --tree (1280x800)",
+          "kind": "exact",
+          "baseline": 1848,
+          "limit": 1848,
+          "unit": "elements"
+        },
+        {
+          "metric": "gui_bench_300_snap_frames",
+          "scenario": "benchmarks/gui-bench dashboard-300-app --snap --tree (1280x800)",
+          "kind": "count",
+          "baseline": 2,
+          "limit": 2,
+          "margin_add": 0,
+          "unit": "frames"
+        },
+        {
+          "metric": "gui_bench_300_scroll_rebuilds",
+          "scenario": "benchmarks/gui-bench dashboard-300-app (SDL_VIDEODRIVER=dummy): 20 wheel events at (640, 550) dy=-2 via dagda-client, count full rebuilds in perf",
+          "kind": "count",
+          "baseline": 0,
+          "limit": 1,
+          "margin_add": 1,
+          "unit": "rebuilds"
+        },
+        {
+          "metric": "counter_idle_rebuilds",
+          "scenario": "examples/counter (SDL_VIDEODRIVER=dummy): 1.0 s idle with no input, count full rebuilds in perf",
+          "kind": "count",
+          "baseline": 0,
+          "limit": 0,
+          "margin_add": 0,
+          "unit": "rebuilds"
+        },
+        {
+          "metric": "counter_cold_start_ms",
+          "scenario": "examples/counter (SDL_VIDEODRIVER=dummy): median of 9 cold launches to first presented frame (perf frame_count >= 1)",
+          "kind": "timing",
+          "baseline": 8.68,
+          "limit": 26.04,
+          "margin_factor": 3.0,
+          "unit": "ms"
+        },
+        {
+          "metric": "counter_rebuild_us",
+          "scenario": "examples/counter (SDL_VIDEODRIVER=dummy): median build_us+layout_us+resolve_us over 25 activations (after 5 warmup) from perf",
+          "kind": "timing",
+          "baseline": 32,
+          "limit": 96.0,
+          "margin_factor": 3.0,
+          "unit": "us"
+        }
+      ]
+    },
+    "macos-arm64": {
+      "runner": "TBD (follow-up scheduled run on self-hosted M4)",
+      "baseline_commit": null,
+      "metrics": []
+    },
+    "windows-x64": {
+      "runner": "TBD (follow-up scheduled run)",
+      "baseline_commit": null,
+      "metrics": []
+    }
+  }
+}

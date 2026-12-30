@@ -14,18 +14,28 @@ import "dagda:dagda"
 // DAGDA_SCROLL_CHECK=1 rebuilds after every move as well and prints each
 // element whose place differs.
 
+// Test-only slowdown injection for perf/tests/test_check_budgets.py (#172).
+// Compiled out completely when unset (zero instructions, zero bytes).
+@(private = "package")
+PERF_TEST_SLOWDOWN :: #config(DAGDA_PERF_TEST_SLOWDOWN, false)
+
 // host_scroll_refresh shows the offsets the scroll entries now hold: it
 // moves the frame when it can and rebuilds it otherwise. Returns false only
 // if a rebuild failed.
 @(private = "package")
 host_scroll_refresh :: proc(h: ^Host) -> bool {
-	if scroll_move_frame(h) {
-		if scroll_check_enabled() {
-			return scroll_check_move(h)
+	when PERF_TEST_SLOWDOWN {
+		return host_rebuild_frame(h)
+	} else {
+		if scroll_move_frame(h) {
+			perf_note_scroll_move(h)
+			if scroll_check_enabled() {
+				return scroll_check_move(h)
+			}
+			return true
 		}
-		return true
+		return host_rebuild_frame(h)
 	}
-	return host_rebuild_frame(h)
 }
 
 @(private = "file")

@@ -45,8 +45,9 @@ Perf_Frame :: struct {
 	draw_us:       u64,
 	present_us:    u64,
 	total_us:      u64,
-	element_count: int,
-	paint_only:    bool,
+	element_count:    int,
+	paint_only:       bool,
+	scroll_moved:     bool,
 	changed_total:    int,
 	changed_count:    int,
 	changed:          [PERF_MAX_CHANGED_PER_FRAME]Perf_Changed_Element,
@@ -78,9 +79,10 @@ Perf_State :: struct {
 	total_frames:      u64,
 
 	// Current in-flight frame build/layout/resolve metrics (committed on present).
-	has_pending:       bool,
-	pending:           Perf_Frame,
-	current_layout_ns: u64,
+	has_pending:          bool,
+	pending:              Perf_Frame,
+	pending_scroll_moved: bool,
+	current_layout_ns:    u64,
 
 	// Linear-time O(N) element snapshot + ID lookup table, reused across frames.
 	prev_elements:     [dynamic]Perf_Element_Snap,
@@ -146,6 +148,14 @@ perf_add_layout_ns :: proc(h: ^Host, elapsed_ns: u64) {
 	h.perf.current_layout_ns += elapsed_ns
 }
 
+@(private = "package")
+perf_note_scroll_move :: proc(h: ^Host) {
+	if h == nil || !h.perf.enabled {
+		return
+	}
+	h.perf.pending_scroll_moved = true
+}
+
 // perf_finish_build records build, layout, and resolve timings and diffs the
 // new frame against the previous snapshot in O(N) linear time via prev_index.
 @(private = "package")
@@ -154,6 +164,7 @@ perf_finish_build :: proc(h: ^Host, build_total_ns: u64, resolve_ns: u64) {
 		return
 	}
 	p := &h.perf
+	p.pending_scroll_moved = false
 	layout_ns := p.current_layout_ns
 	p.current_layout_ns = 0
 	pure_build_ns := build_total_ns >= layout_ns ? build_total_ns - layout_ns : 0
@@ -247,13 +258,16 @@ perf_finish_present :: proc(h: ^Host, draw_ns: u64, present_ns: u64) {
 	if p.has_pending {
 		dst^ = p.pending
 		p.has_pending = false
+		p.pending_scroll_moved = false
 	} else {
 		dst^ = {
 			frame_serial  = h.frame_serial,
 			t_ms          = host_clock_now(h),
 			element_count = len(h.frame.elements),
 			paint_only    = true,
+			scroll_moved  = p.pending_scroll_moved,
 		}
+		p.pending_scroll_moved = false
 	}
 	dst.draw_us = draw_ns / 1000
 	dst.present_us = present_ns / 1000
@@ -282,10 +296,11 @@ perf_reason_name :: proc(r: Perf_Change_Reason) -> string {
 perf_write_frame_json :: proc(b: ^strings.Builder, pf: ^Perf_Frame) {
 	fmt.sbprintf(
 		b,
-		`{{"frame_serial":%d,"t_ms":%d,"paint_only":%v,"build_us":%d,"layout_us":%d,"resolve_us":%d,"draw_us":%d,"present_us":%d,"total_us":%d,"element_count":%d,"changed_total":%d,"changed":[`,
+		`{{"frame_serial":%d,"t_ms":%d,"paint_only":%v,"scroll_moved":%v,"build_us":%d,"layout_us":%d,"resolve_us":%d,"draw_us":%d,"present_us":%d,"total_us":%d,"element_count":%d,"changed_total":%d,"changed":[`,
 		pf.frame_serial,
 		pf.t_ms,
 		pf.paint_only,
+		pf.scroll_moved,
 		pf.build_us,
 		pf.layout_us,
 		pf.resolve_us,
