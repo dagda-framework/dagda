@@ -38,6 +38,7 @@ import tempfile
 import threading
 import time
 import zlib
+from contextlib import contextmanager
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[3]
@@ -302,9 +303,17 @@ def base_env() -> dict[str, str]:
     return env
 
 
+@contextmanager
+def scratch_dir(prefix: str):
+    d = tempfile.mkdtemp(prefix=prefix)
+    try:
+        yield Path(d)
+    finally:
+        shutil.rmtree(d, ignore_errors=True)
+
+
 def test_sample_zoom_and_pixels(app_bin: Path, client_bin: Path, stub_bin: Path):
-    with tempfile.TemporaryDirectory(prefix="dagda-pdf-sample-") as td:
-        tmp = Path(td)
+    with scratch_dir("dagda-pdf-sample-") as tmp:
         env = base_env()
         env["DAGDA_PDF_RENDER"] = str(stub_bin)
         app = PdfViewApp(app_bin, client_bin, tmp, FIXTURES / "sample.pdf", env)
@@ -438,8 +447,7 @@ def test_rotated_and_encrypted(app_bin: Path, client_bin: Path, stub_bin: Path):
 
 
 def test_helper_missing(app_bin: Path, client_bin: Path):
-    with tempfile.TemporaryDirectory(prefix="dagda-pdf-missing-") as td:
-        tmp = Path(td)
+    with scratch_dir("dagda-pdf-missing-") as tmp:
         # Copy pdf-view into an isolated directory with NO sibling dagda-pdf-render.
         isolated_bin = tmp / app_bin.name
         shutil.copy2(app_bin, isolated_bin)
