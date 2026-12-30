@@ -107,10 +107,9 @@ Queued_Op :: struct {
 	doc:            Doc,
 	helper_doc:     u64,
 	helper_gen:     u64,
-	path:           string, // heap-owned clone
-	page:           u32,
-	expected_pages: u32,
-	scale:          f32,
+	path:          string, // heap-owned clone
+	page:          u32,
+	scale:         f32,
 	max_pixels:     u64,
 	timeout_ms:     u64,
 	immediate_err:  Error,
@@ -127,6 +126,7 @@ Queued_Op :: struct {
 	opened_helper_gen:   u64,
 	reopened_helper_doc: u64,
 	reopened_helper_gen: u64,
+	reopened_sizes_pt:   []dagda.Size,
 	sizes_pt:            []dagda.Size,
 	width:               u32,
 	height:              u32,
@@ -234,6 +234,9 @@ free_op :: proc(op: ^Queued_Op) {
 	}
 	if op.sizes_pt != nil {
 		delete(op.sizes_pt, alloc)
+	}
+	if op.reopened_sizes_pt != nil {
+		delete(op.reopened_sizes_pt, alloc)
 	}
 	if op.rgba != nil {
 		delete(op.rgba, alloc)
@@ -518,16 +521,61 @@ worker_run :: proc(raw: rawptr, cancel: ^sdlhost.Task_Cancel) {
 					op.err = .Helper_Crashed
 					return
 				}
-				if op.page >= v.page_count {
+				// Refresh page sizes on reopen (especially when page_count !=
+				// expected_pages or the file on disk was replaced).
+				reopen_info_id := next_wire_id()
+				if wst := proto.write_request(w, proto.Req_Page_Info{req_id = reopen_info_id, doc = v.doc}, limits); wst != .Ok {
+					kill_helper_locked(op)
+					op.err = io_ctx.timed_out ? .Timed_Out : .Helper_Crashed
+					return
+				}
+				irep, irst := proto.read_reply(r, limits, alloc)
+				if irst != .Ok {
+					kill_helper_locked(op)
+					op.err = io_ctx.timed_out ? .Timed_Out : .Helper_Crashed
+					return
+				}
+				refreshed_sizes: []dagda.Size
+				switch iv in irep {
+				case proto.Rep_Error:
+					if iv.req_id != reopen_info_id {
+						kill_helper_locked(op)
+						op.err = .Helper_Crashed
+						return
+					}
 					if proto.write_request(w, proto.Req_Close{doc = v.doc}, limits) != .Ok {
 						kill_helper_locked(op)
 					}
-					op.err = .Not_Found
+					op.err = iv.code
+					return
+				case proto.Rep_Pages:
+					if iv.req_id != reopen_info_id || u32(len(iv.sizes_pt)) != v.page_count {
+						proto.reply_destroy(&irep, alloc)
+						kill_helper_locked(op)
+						op.err = .Helper_Crashed
+						return
+					}
+					refreshed_sizes = iv.sizes_pt
+				case proto.Rep_Opened, proto.Rep_Rendered:
+					proto.reply_destroy(&irep, alloc)
+					kill_helper_locked(op)
+					op.err = .Helper_Crashed
 					return
 				}
+
 				render_doc = v.doc
 				op.reopened_helper_doc = v.doc
 				op.reopened_helper_gen = g_client.helper.gen
+				op.reopened_sizes_pt = refreshed_sizes
+
+				if op.page >= v.page_count {
+					op.err = .Not_Found
+					return
+				}
+				if _, _, dim_ok := proto.compute_render_dimensions(refreshed_sizes[op.page], op.scale, limits.max_pixels, limits.max_axis_px); !dim_ok {
+					op.err = .Too_Large
+					return
+				}
 			case proto.Rep_Pages, proto.Rep_Rendered:
 				proto.reply_destroy(&orep, alloc)
 				kill_helper_locked(op)
@@ -605,6 +653,13 @@ apply_reopened_doc_handle :: proc(op: ^Queued_Op) {
 		entry.helper_doc = doc_handle
 		entry.helper_gen = doc_gen
 		entry.dead = false
+		if op.reopened_sizes_pt != nil {
+			if entry.sizes_pt != nil {
+				delete(entry.sizes_pt, sdlhost.task_allocator())
+			}
+			entry.sizes_pt = op.reopened_sizes_pt
+			op.reopened_sizes_pt = nil
+		}
 	} else {
 		enqueue_close(doc_handle, doc_gen)
 	}
@@ -831,14 +886,21 @@ pump_queue :: proc(from_enqueue: bool) -> bool {
 				return false
 			}
 			// Previously queued ops already returned non-zero Request_Ids:
-			// fail `op` and every remaining queued op through their callbacks
-			// rather than dropping them silently.
+			// detach g_client.queue into a local list BEFORE invoking any
+			// callbacks so a re-entrant open()/render() cannot pick up or drop
+			// older queued ops.
 			gen := g_client.client_gen
+			remaining := g_client.queue
+			g_client.queue = nil
+			defer delete(remaining)
+
 			deliver_submit_failure(op)
-			for !g_client.shutting_down && g_client.client_gen == gen && len(g_client.queue) > 0 {
-				next_op := g_client.queue[0]
-				ordered_remove(&g_client.queue, 0)
-				deliver_submit_failure(next_op)
+			for next_op in remaining {
+				if g_client.shutting_down || g_client.client_gen != gen {
+					free_op(next_op)
+				} else {
+					deliver_submit_failure(next_op)
+				}
 			}
 			return false
 		}
@@ -963,7 +1025,6 @@ render :: proc(d: Doc, page: int, scale: f32, done: Render_Callback, user: rawpt
 	}
 
 	op.path = strings.clone(entry.path, alloc)
-	op.expected_pages = u32(len(entry.sizes_pt))
 	if !entry.dead {
 		op.helper_doc = entry.helper_doc
 		op.helper_gen = entry.helper_gen
