@@ -33,6 +33,10 @@ an explicit desktop policy:
     or pre-arm the next answer (`{"op":"dialog-answer","arm":true,...}`). Both
     prevent launching a native OS panel and deliver the result asynchronously on
     the host thread.
+- **`--script` runs** start file dialogs in automated mode, so a script never
+  opens a panel it cannot answer. `tests/portable/file-dialogs.dtest` opens,
+  saves, cancels and fails dialogs with `answer dialog` and `cancel dialog`
+  ([docs/scripts.md](../../docs/scripts.md#portable-tests-dtest)).
 
 ## Platform Notes & Limits
 

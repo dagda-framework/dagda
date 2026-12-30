@@ -49,6 +49,8 @@ test_script_load_rejects_bad_steps :: proc(t: ^testing.T) {
 		{`{"steps":[{"calls":{}}]}`, false},
 		{`{"steps":[{"wait":{},"timeout_ms":-1}]}`, false},
 		{`{"steps":3}`, false},
+		// A driver step with timeout_ms is polled (#520); without, sent once.
+		{`{"steps":[{"driver":{"op":"dialog"},"timeout_ms":500},{"driver":{"op":"dialog"}},{"wait":{"role":"x"}}]}`, true},
 		{`not json`, false},
 	}
 	for c, i in cases {
@@ -60,6 +62,11 @@ test_script_load_rejects_bad_steps :: proc(t: ^testing.T) {
 		if ok && i == 1 {
 			testing.expect_value(t, run.steps[0].timeout_ms, 10)
 			testing.expect_value(t, run.steps[0].name, "w")
+		}
+		if ok && i == 9 {
+			testing.expect(t, run.steps[0].poll && run.steps[0].timeout_ms == 500)
+			testing.expect(t, !run.steps[1].poll)
+			testing.expect(t, !run.steps[2].poll && run.steps[2].timeout_ms == SCRIPT_WAIT_DEFAULT_MS)
 		}
 		if ok && i == 0 {
 			testing.expect_value(t, run.steps[0].action, "activate")

@@ -115,6 +115,9 @@ Window_Session :: struct {
 	routed_ops:       [driver.MAX_HOST_OPS]Routed_Host_Op,
 	headless:         bool,
 	tracer:           ^Tracer,
+	// A --script run (#520): every window's file dialogs start in automated
+	// mode, so a script never opens a native panel it cannot answer.
+	script_dialogs:   bool,
 	tray:             Tray_State,
 	single_instance:  Single_Instance_State, // #350
 }
@@ -377,6 +380,7 @@ open_window :: proc(session: ^Window_Session, app: App) -> (id: Window_Id, handl
 		h.app = tracer_wrap_app(t, h.app)
 	}
 	edit_trace_init(&h.edit_trace)
+	h.file_dialog.automated_mode = session.script_dialogs
 	h.menu.highlighted = -1
 
 	prev_cb := callback_host
@@ -1373,6 +1377,7 @@ run_multi :: proc(app: Multi_App, opts: Run_Options = {}) -> int {
 		}
 	}
 	defer script_destroy(&script)
+	session.script_dialogs = len(opts.script_path) > 0
 	// As in run, the tracer's teardown is registered before the host's, so
 	// it outlives every traced callback.
 	tracer: Tracer
