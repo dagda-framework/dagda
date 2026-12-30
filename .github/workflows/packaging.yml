@@ -182,9 +182,9 @@ jobs:
           python3 tests/packaging/packaged_pdf_smoke.py \
             --client build/dagda-client \
             --fixture examples/pdf-view/tests/fixtures/sample.pdf \
-            --with-pdf-dir "dist/macos-pdf/staging/Dagda PDF Viewer.app" \
-            --without-pdf-dir "dist/macos-adhoc/staging/Dagda Counter.app" \
-            -- "dist/macos-pdf/staging/Dagda PDF Viewer.app/Contents/MacOS/pdf-view"
+            --with-pdf-dir "dist/macos-pdf/Dagda PDF Viewer.app" \
+            --without-pdf-dir "dist/macos-adhoc/Dagda Counter.app" \
+            -- "dist/macos-pdf/Dagda PDF Viewer.app/Contents/MacOS/pdf-view"
 
       - name: Create a throwaway test signing identity (not a publisher credential)
         run: bash tests/packaging/macos_test_identity.sh "$RUNNER_TEMP/test-identity"
