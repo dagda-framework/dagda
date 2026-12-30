@@ -25,7 +25,8 @@ PAGE_GAP      :: f32(16)
 ZOOM_MIN      :: f32(0.25)
 ZOOM_MAX      :: f32(4.0)
 ZOOM_STEP     :: f32(1.25)
-MAX_IMG_SLOTS :: 256
+MAX_IMG_SLOTS      :: 256
+NEARBY_CACHE_PAGES :: 2 // keep rendered bitmaps for ±2 pages around the viewport to avoid blank flashes on scroll-back
 
 // Stable element IDs: fixed IDs for chrome controls, base + 1-based page number
 // for document pages.
@@ -411,6 +412,24 @@ build_canvas :: proc(user: rawptr) -> dagda.Canvas {
 	max_content_w := scroll_vp.width
 
 	if s.doc != 0 && len(s.pages) > 0 {
+		// Pass 1: find the visible page range so we can retain a small cache
+		// of nearby pages on either side of the viewport without flashing blank
+		// when scrolling back, while still evicting distant pages promptly.
+		first_vis := len(s.pages)
+		last_vis := -1
+		scan_y := PAGE_PAD
+		for i in 0 ..< len(s.pages) {
+			pt := pdf.page_size(s.doc, i)
+			ph := max(f32(1), math.round(pt.height * s.zoom))
+			if (scan_y + ph) > vis_top && scan_y < vis_bot {
+				if i < first_vis { first_vis = i }
+				if i > last_vis  { last_vis = i }
+			}
+			scan_y += ph + PAGE_GAP
+		}
+		keep_lo := last_vis >= 0 ? max(0, first_vis - NEARBY_CACHE_PAGES) : 0
+		keep_hi := last_vis >= 0 ? min(len(s.pages) - 1, last_vis + NEARBY_CACHE_PAGES) : -1
+
 		for &p, i in s.pages {
 			pt := pdf.page_size(s.doc, i)
 			pw := max(f32(1), math.round(pt.width * s.zoom))
@@ -424,18 +443,17 @@ build_canvas :: proc(user: rawptr) -> dagda.Canvas {
 
 			visible := (py + ph) > vis_top && py < vis_bot
 			p.visible = visible
+			keep_cached := visible || (i >= keep_lo && i <= keep_hi)
 
-			// Free off-screen page pixels and cancel off-screen pending renders
-			// immediately instead of holding bitmaps until all 256 slots fill.
-			if !visible {
-				if p.pending_req != 0 {
-					pdf.cancel(p.pending_req)
-					p.pending_req = 0
-					p.pending_scale = 0
-				}
-				if p.image_id != 0 {
-					clear_page_pixels(s, &p)
-				}
+			// Cancel pending renders for pages that scrolled out of view, and
+			// evict rendered pixels once a page leaves the nearby cache window.
+			if !visible && p.pending_req != 0 {
+				pdf.cancel(p.pending_req)
+				p.pending_req = 0
+				p.pending_scale = 0
+			}
+			if !keep_cached && p.image_id != 0 {
+				clear_page_pixels(s, &p)
 			}
 
 			// Schedule render ONLY for currently visible pages without an active

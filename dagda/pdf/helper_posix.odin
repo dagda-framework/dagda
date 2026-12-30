@@ -56,8 +56,8 @@ helper_kill_externally_for_test :: proc(h: ^Helper_Proc) {
 
 // helper_is_alive checks whether a previously spawned helper process is still
 // running via non-blocking os.process_wait(h.proc_h, 0), which closes the
-// Linux pidfd once reaped. ECHILD (e.g. an app ignoring SIGCHLD) is treated as
-// unknown rather than dead so we don't respawn on every request.
+// Linux pidfd once reaped. Only .Timeout means the child is still running;
+// nil, ECHILD (already exited and reaped), or ESRCH all mean it is dead.
 @(private = "package")
 helper_is_alive :: proc(h: ^Helper_Proc) -> bool {
 	if h == nil || !h.running {
@@ -67,11 +67,8 @@ helper_is_alive :: proc(h: ^Helper_Proc) -> bool {
 	if err == .Timeout {
 		return true
 	}
-	if err == os.Platform_Error(posix.Errno.ECHILD) {
-		return true
-	}
-	// err == nil means the child exited and os.process_wait reaped it and
-	// closed its pidfd. Any other error (e.g. ESRCH) also means it is gone.
+	// Child exited (err == nil) or was already reaped/gone (ECHILD, ESRCH);
+	// os.process_wait has already closed the Linux pidfd on all of these paths.
 	h.running = false
 	if h.stdin_w != nil {
 		_ = os.close(h.stdin_w)

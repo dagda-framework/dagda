@@ -664,3 +664,174 @@ test_pdf_64mp_render_throughput :: proc(t: ^testing.T) {
 	close(ores.doc)
 	drain_idle(&pool)
 }
+
+@(private = "file")
+Reentrant_Submit_Ctx :: struct {
+	doc:                Doc,
+	fail_reentrant:     bool,
+	r1_called:          bool,
+	r1_err:             Error,
+	reentrant_req:      Request_Id,
+	reentrant_res:      Render_Result,
+}
+
+@(private = "file")
+on_reentrant_submit_cb :: proc(req: Request_Id, width, height: u32, rgba: []u8, err: Error, user: rawptr) {
+	ctx := (^Reentrant_Submit_Ctx)(user)
+	free_pixels(rgba)
+	ctx.r1_called = true
+	ctx.r1_err = err
+	if ctx.fail_reentrant {
+		g_client.test_fail_next_submit = true
+	}
+	ctx.reentrant_req = render(ctx.doc, 0, 0.5, on_render_cb, &ctx.reentrant_res)
+}
+
+@(test)
+test_pdf_reentrant_callback_on_submit_failure :: proc(t: ^testing.T) {
+	sync.mutex_guard(&test_serial_mu)
+	clear_stub_env()
+	defer clear_stub_env()
+
+	stub := get_stub_helper(t)
+	_ = os.set_env("DAGDA_PDF_STUB_DELAY_MS", "80")
+
+	pool: sdlhost.Task_Pool
+	sdlhost.task_pool_init(&pool, 2)
+	defer {
+		shutdown()
+		sdlhost.task_pool_destroy(&pool)
+	}
+	set_task_pool_for_test(&pool)
+	set_helper_path_for_test(stub, true)
+
+	ores: Open_Result
+	_ = open("examples/pdf-view/tests/fixtures/sample.pdf", on_open_cb, &ores)
+	testing.expect(t, drain_until(&pool, proc(p: rawptr) -> bool { return (^Open_Result)(p).called }, &ores))
+	testing.expect_value(t, ores.err, Error.None)
+
+	// Case 1: re-entrant render() inside req1's error callback ALSO fails submit.
+	// req2 must still receive its error callback (not be silently dropped), and
+	// the re-entrant call must return 0 with NO callback invoked.
+	{
+		r0, r2: Render_Result
+		ctx := Reentrant_Submit_Ctx{doc = ores.doc, fail_reentrant = true}
+		req0 := render(ores.doc, 0, 0.5, on_render_cb, &r0)
+		req1 := render(ores.doc, 1, 0.5, on_reentrant_submit_cb, &ctx)
+		req2 := render(ores.doc, 2, 0.5, on_render_cb, &r2)
+		testing.expect(t, req0 != 0 && req1 != 0 && req2 != 0)
+
+		g_client.test_fail_next_submit = true
+		testing.expect(t, drain_until(&pool, proc(p: rawptr) -> bool { return (^Render_Result)(p).called }, &r2, 5 * time.Second))
+		defer free_pixels(r0.rgba)
+		defer free_pixels(ctx.reentrant_res.rgba)
+
+		testing.expect(t, r0.called && r0.err == .None)
+		testing.expect(t, ctx.r1_called && ctx.r1_err == .Helper_Crashed)
+		testing.expect(t, r2.called && r2.err == .Helper_Crashed, "older queued req2 must still fire after re-entrant render()")
+		testing.expect_value(t, ctx.reentrant_req, Request_Id(0))
+		testing.expect(t, !ctx.reentrant_res.called, "re-entrant render() returning 0 must never also invoke its callback")
+		testing.expect_value(t, len(g_client.queue), 0)
+	}
+
+	// Case 2: re-entrant render() inside req1's error callback succeeds.
+	// req2 still receives its error callback, and the re-entrant render completes cleanly.
+	{
+		r0, r2: Render_Result
+		ctx := Reentrant_Submit_Ctx{doc = ores.doc, fail_reentrant = false}
+		req0 := render(ores.doc, 0, 0.5, on_render_cb, &r0)
+		req1 := render(ores.doc, 1, 0.5, on_reentrant_submit_cb, &ctx)
+		req2 := render(ores.doc, 2, 0.5, on_render_cb, &r2)
+		testing.expect(t, req0 != 0 && req1 != 0 && req2 != 0)
+
+		g_client.test_fail_next_submit = true
+		testing.expect(t, drain_until(&pool, proc(p: rawptr) -> bool { return (^Render_Result)(p).called }, &ctx.reentrant_res, 5 * time.Second))
+		defer free_pixels(r0.rgba)
+		defer free_pixels(ctx.reentrant_res.rgba)
+
+		testing.expect(t, r0.called && r0.err == .None)
+		testing.expect(t, ctx.r1_called && ctx.r1_err == .Helper_Crashed)
+		testing.expect(t, r2.called && r2.err == .Helper_Crashed)
+		testing.expect(t, ctx.reentrant_req != 0)
+		testing.expect(t, ctx.reentrant_res.called && ctx.reentrant_res.err == .None)
+		testing.expect_value(t, len(g_client.queue), 0)
+	}
+
+	close(ores.doc)
+	drain_idle(&pool)
+}
+
+@(test)
+test_pdf_reopen_refreshes_changed_page_count_and_sizes :: proc(t: ^testing.T) {
+	sync.mutex_guard(&test_serial_mu)
+	clear_stub_env()
+	defer clear_stub_env()
+
+	stub := get_stub_helper(t)
+	pool: sdlhost.Task_Pool
+	sdlhost.task_pool_init(&pool, 2)
+	defer {
+		shutdown()
+		sdlhost.task_pool_destroy(&pool)
+	}
+	set_task_pool_for_test(&pool)
+	set_helper_path_for_test(stub, true)
+
+	_ = os.make_directory("build")
+	tmp_pdf := "build/test_reopen_changed_pdf.pdf"
+	defer _ = os.remove(tmp_pdf)
+
+	sample_bytes, serr := os.read_entire_file("examples/pdf-view/tests/fixtures/sample.pdf", context.allocator)
+	testing.expect(t, serr == nil, "read sample.pdf fixture")
+	defer delete(sample_bytes)
+	rotated_bytes, rerr := os.read_entire_file("examples/pdf-view/tests/fixtures/rotated.pdf", context.allocator)
+	testing.expect(t, rerr == nil, "read rotated.pdf fixture")
+	defer delete(rotated_bytes)
+	// Same-length patch so xref offsets stay valid: [0 0 300 400] (/Rotate 90 -> 400x300)
+	// becomes [0 0 612 792] (/Rotate 90 -> 792x612).
+	patched_str, patched_ok := strings.replace_all(string(rotated_bytes), "[0 0 300 400]", "[0 0 612 792]", context.allocator)
+	testing.expect(t, patched_ok, "patch rotated.pdf MediaBox")
+	defer delete(patched_str)
+
+	testing.expect(t, os.write_entire_file(tmp_pdf, sample_bytes) == nil)
+
+	ores: Open_Result
+	_ = open(tmp_pdf, on_open_cb, &ores)
+	testing.expect(t, drain_until(&pool, proc(p: rawptr) -> bool { return (^Open_Result)(p).called }, &ores))
+	testing.expect_value(t, ores.err, Error.None)
+	testing.expect_value(t, page_count(ores.doc), 3)
+	orig_sz := page_size(ores.doc, 0)
+	testing.expect_value(t, orig_sz.width, f32(400))
+	testing.expect_value(t, orig_sz.height, f32(300))
+
+	// Kill helper externally while idle, then replace the file on disk with
+	// a 1-page PDF of different dimensions before issuing a render.
+	helper_kill_externally_for_test(&g_client.helper)
+	testing.expect(t, os.write_entire_file(tmp_pdf, transmute([]u8)patched_str) == nil)
+
+	// Requesting page 2 (previously valid on 3-page sample.pdf) must reopen,
+	// refresh cached page_count/page_size to the 1-page patched PDF, and return .Not_Found.
+	r_oob: Render_Result
+	req_oob := render(ores.doc, 2, 1.0, on_render_cb, &r_oob)
+	testing.expect(t, req_oob != 0)
+	testing.expect(t, drain_until(&pool, proc(p: rawptr) -> bool { return (^Render_Result)(p).called }, &r_oob))
+	defer free_pixels(r_oob.rgba)
+	testing.expect_value(t, r_oob.err, Error.Not_Found)
+	testing.expect_value(t, page_count(ores.doc), 1)
+	new_sz := page_size(ores.doc, 0)
+	testing.expect_value(t, new_sz.width, f32(792))
+	testing.expect_value(t, new_sz.height, f32(612))
+
+	// Rendering page 0 on the reopened doc must succeed with the refreshed dimensions.
+	r_ok: Render_Result
+	req_ok := render(ores.doc, 0, 1.0, on_render_cb, &r_ok)
+	testing.expect(t, req_ok != 0)
+	testing.expect(t, drain_until(&pool, proc(p: rawptr) -> bool { return (^Render_Result)(p).called }, &r_ok))
+	defer free_pixels(r_ok.rgba)
+	testing.expect_value(t, r_ok.err, Error.None)
+	testing.expect_value(t, r_ok.width, u32(new_sz.width))
+	testing.expect_value(t, r_ok.height, u32(new_sz.height))
+
+	close(ores.doc)
+	drain_idle(&pool)
+}
