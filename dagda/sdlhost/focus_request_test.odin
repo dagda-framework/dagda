@@ -403,3 +403,108 @@ test_request_focus_driver_op :: proc(t: ^testing.T) {
 	testing.expect_value(t, reply["reason"].(json.String), "modal")
 	json.destroy_value(v)
 }
+
+// A builder runs before its frame exists, so request_focus from a builder
+// must not check the previous frame: it focuses an element on the first
+// build and one that first appears in this build, and the checks against the
+// new frame still refuse a missing or disabled target.
+@(private = "file") FB_FIRST :: dagda.Object_Id(101)
+@(private = "file") FB_NEW :: dagda.Object_Id(102)
+@(private = "file") FB_OFF :: dagda.Object_Id(103)
+@(private = "file") FB_GHOST :: dagda.Object_Id(177)
+
+@(private = "file")
+FB_App :: struct {
+	show_new: bool,
+	want:     dagda.Object_Id,
+	asked:    bool,
+	accepted: bool,
+	elements: [3]dagda.Canvas_Element,
+}
+
+@(private = "file")
+fb_canvas :: proc(data: rawptr) -> dagda.Canvas {
+	a := (^FB_App)(data)
+	n := 0
+	a.elements[n] = {info = {id = FB_FIRST, role = "first"}, kind = .Button, text = "First", bounds = {10, 10, 80, 30}}
+	n += 1
+	a.elements[n] = {info = {id = FB_OFF, role = "off"}, kind = .Button, text = "Off", bounds = {10, 50, 80, 30}, disabled = true}
+	n += 1
+	if a.show_new {
+		a.elements[n] = {info = {id = FB_NEW, role = "new"}, kind = .Button, text = "New", bounds = {10, 90, 80, 30}}
+		n += 1
+	}
+	if a.want != 0 {
+		a.asked = true
+		a.accepted = request_focus(a.want)
+		a.want = 0
+	}
+	return {size = {200, 200}, elements = a.elements[:n]}
+}
+
+@(test)
+test_request_focus_from_a_builder :: proc(t: ^testing.T) {
+	sync.mutex_guard(&sdl_test_mu)
+	a: FB_App
+	h: Host
+	h.viewport = {200, 200}
+	h.app = App{
+		user_data = &a,
+		canvas    = fb_canvas,
+		handle    = proc(data: rawptr, id: dagda.Object_Id, action: dagda.Action) -> bool { return false },
+	}
+	if !testing.expect(t, font_init(&h.font)) {
+		return
+	}
+	callback_host = &h
+	defer {
+		callback_host = nil
+		text_edit_destroy(&h.text_edit)
+		delete(h.driver_menu_checks)
+		delete(h.driver_menu_tree)
+		delete(h.menu_walk_levels)
+		delete(h.focus_scopes)
+		delete(h.open_modals)
+		delete(h.toolbar_memory)
+		delete(h.tooltips)
+		delete(h.rotations)
+		dagda.frame_destroy(&h.driver_frame)
+		dagda.frame_destroy(&h.frame)
+		font_destroy(&h.font)
+		keymap_state_destroy(&h.keymap)
+	}
+	focused :: proc(h: ^Host) -> dagda.Object_Id {
+		id, ok := host_focused_id(h)
+		return ok ? id : dagda.Object_Id(999)
+	}
+
+	// The first build: the previous frame is empty.
+	a.want = FB_FIRST
+	testing.expect(t, host_rebuild_frame(&h))
+	testing.expect(t, a.asked && a.accepted, "refused on the first build")
+	testing.expect_value(t, focused(&h), FB_FIRST)
+
+	// An element that first appears in this build.
+	a.show_new = true
+	a.want = FB_NEW
+	a.asked = false
+	testing.expect(t, host_rebuild_frame(&h))
+	testing.expect(t, a.asked && a.accepted, "refused for an element new in this build")
+	testing.expect_value(t, focused(&h), FB_NEW)
+
+	// Accepted at the call, then refused by the new frame: focus stays.
+	for id in ([?]dagda.Object_Id{FB_GHOST, FB_OFF}) {
+		a.want = id
+		testing.expect(t, host_rebuild_frame(&h))
+		testing.expectf(t, a.accepted, "request_focus(%v) refused at the call", id)
+		testing.expect_value(t, focused(&h), FB_NEW)
+	}
+
+	// Chrome that owns the keyboard (here KeyTips) is still refused at the call.
+	h.keytips.active = true
+	a.want = FB_FIRST
+	testing.expect(t, host_rebuild_frame(&h))
+	testing.expect(t, !a.accepted, "accepted while KeyTips are showing")
+	testing.expect_value(t, focused(&h), FB_NEW)
+	h.keytips.active = false
+}

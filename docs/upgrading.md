@@ -4,6 +4,27 @@ Changes between releases that can stop an existing app from compiling or
 change what it receives. Each section says what changed, how to fix your
 code and how to check the fix.
 
+## v0.31.0: request_focus from a builder
+
+- **What changed:** `sdlhost.request_focus` called from a view or canvas
+  builder used to check its target against the previous frame, so it was
+  refused for an element that first appears in that build, and for every
+  element on the first build, although the docs said builders were
+  supported. It now accepts the request (unless an IME composition or a
+  menu, popup, command palette, KeyTips or file dialog is open) and checks
+  the target against the new frame at the end of the same rebuild, as the
+  docs describe. Calls from `App.handle`, `App.on_action`, `App.on_key` and
+  other callbacks are unchanged.
+- **Fix:** nothing, unless you worked around the refusal. If you
+  deferred the call to a later callback or a timer, or used
+  `request_text_focus` instead for a field, you can call `request_focus`
+  from the builder again. If you read its return value in a builder,
+  `true` now means "queued"; a target the new frame refuses (hidden,
+  disabled, outside the open modal) leaves focus where it is.
+- **Check:** call `request_focus` from the builder for a control that
+  appears in that build, for example on the first build; it has keyboard
+  focus once the frame is shown.
+
 ## v0.31.0: Escape and Return from a field in a modal dialog
 
 - **What changed:** while a text field inside an open modal (a `Modal`

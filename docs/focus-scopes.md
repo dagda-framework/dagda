@@ -161,6 +161,11 @@ on_action :: proc(user_data: rawptr, inv: sdlhost.Action_Invocation) -> bool {
   callback, after the same checks against the new frame. A callback that
   returns false (no rebuild) drops it. The last `request_focus` or
   `request_text_focus` of a callback wins.
+- **From a builder.** A builder runs before its frame exists, so it can ask
+  for an element that first appears in this build, including on the first
+  build. Only the composition and open-menu refusals apply at the call; the
+  request returns true and the other checks run against the new frame at
+  the end of that same rebuild. If they fail, focus does not move.
 - **What it does.** The same as a Tab move:
   - a button gets the focus ring, a field its caret (at the end of its
     text) and text input;
