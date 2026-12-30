@@ -927,11 +927,16 @@ jobs:
           ./scripts/odin.sh test dagda/driver -collection:dagda=. -define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true
           # App updates (#353): manifest, signature, versions, the worker and the AppImage install.
           ./scripts/odin.sh test dagda/update -collection:dagda=. -define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true
-          # PDF helper wire protocol (#521): framing, limits, and cross-target check.
+          # PDF helper wire protocol and client (#521): framing, limits, worker pool, and cross-target checks.
           ./scripts/odin.sh test dagda/pdf/proto -collection:dagda=. -define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true
           ./scripts/odin.sh check dagda/pdf/proto -no-entry-point -collection:dagda=. -target:darwin_arm64
           ./scripts/odin.sh check dagda/pdf/proto -no-entry-point -collection:dagda=. -target:windows_amd64
           ./scripts/odin.sh check dagda/pdf/proto -no-entry-point -collection:dagda=. -target:js_wasm32
+          ./scripts/odin.sh test dagda/pdf -collection:dagda=. -define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true
+          ./scripts/odin.sh check dagda/pdf -no-entry-point -collection:dagda=. -target:darwin_arm64
+          ./scripts/odin.sh check dagda/pdf -no-entry-point -collection:dagda=. -target:windows_amd64
+          ./scripts/odin.sh check examples/pdf-view -collection:dagda=. -target:darwin_arm64
+          ./scripts/odin.sh check examples/pdf-view -collection:dagda=. -target:windows_amd64
           # Windows installer engine (#426): payload, archive, planning, CLI aliases, and Windows type-check.
           ./scripts/odin.sh test dagda/installer -collection:dagda=. -define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true
           ./scripts/odin.sh check dagda/installer -no-entry-point -collection:dagda=. -target:windows_amd64
@@ -957,6 +962,16 @@ jobs:
           ./scripts/odin.sh test examples/bullet-text -collection:dagda=.
           ./scripts/odin.sh test examples/paragraph-interleaving -collection:dagda=.
           ./scripts/odin.sh test examples/action-origin -collection:dagda=.
+
+      - name: Run the PDF viewer acceptance test on both headless backends (#521)
+        timeout-minutes: 5
+        env:
+          SDL_AUDIODRIVER: dummy
+          NO_AT_BRIDGE: "1"
+        run: |
+          for backend in dummy offscreen; do
+            SDL_VIDEODRIVER="$backend" python3 examples/pdf-view/tests/e2e_pdf_view.py
+          done
 
       - name: Update end-to-end (#353)
         env:
@@ -1518,6 +1533,7 @@ jobs:
           ./scripts/odin.sh test dagda/driver -collection:dagda=. -define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true
           ./scripts/odin.sh test dagda/update -collection:dagda=. -define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true
           ./scripts/odin.sh test dagda/pdf/proto -collection:dagda=. -define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true
+          ./scripts/odin.sh test dagda/pdf -collection:dagda=. -define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true
           ./scripts/odin.sh test dagda/controls -collection:dagda=. -define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true
           ./scripts/odin.sh test dagda/sdlhost -collection:dagda=.
           # The in-window inspector's tests (#184), in a development build.
@@ -1593,6 +1609,13 @@ jobs:
           SDL_VIDEODRIVER: dummy
           SDL_AUDIODRIVER: dummy
         run: python3 examples/toolbar-tooltips/tests/e2e_toolbar_tooltips.py
+
+      - name: Run the PDF viewer acceptance test on macOS (#521)
+        timeout-minutes: 5
+        env:
+          SDL_VIDEODRIVER: dummy
+          SDL_AUDIODRIVER: dummy
+        run: python3 examples/pdf-view/tests/e2e_pdf_view.py
 
       - name: Run the counter diagnostics logs/perf/prefer acceptance test (#169)
         timeout-minutes: 5
@@ -1876,6 +1899,22 @@ jobs:
           $env:LIB = "C:\vcpkg\installed\x64-windows\lib;$env:LIB"
           $env:PATH = "C:\vcpkg\installed\x64-windows\bin;$env:PATH"
           & ./scripts/odin.ps1 test dagda/controls "-collection:dagda=." "-define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true"
+
+      - name: Run the PDF client unit suite and viewer acceptance test on Windows (#521)
+        shell: pwsh
+        timeout-minutes: 5
+        env:
+          SDL_VIDEODRIVER: dummy
+          SDL_AUDIODRIVER: dummy
+        run: |
+          $pin = (Get-Content -Raw dagda.lock | ConvertFrom-Json).platforms.'windows-amd64'
+          $env:ODIN = (Resolve-Path ".tools/odin-$($pin.version)/odin.exe").Path
+          $env:LIB = "C:\vcpkg\installed\x64-windows\lib;$env:LIB"
+          $env:PATH = "C:\vcpkg\installed\x64-windows\bin;$env:PATH"
+          & ./scripts/odin.ps1 test dagda/pdf "-collection:dagda=." "-define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true"
+          if ($LASTEXITCODE -ne 0) { exit 1 }
+          python examples/pdf-view/tests/e2e_pdf_view.py
+          if ($LASTEXITCODE -ne 0) { exit 1 }
 
       - name: Query the HWND of a hidden window and step an offscreen canvas (#173)
         shell: pwsh

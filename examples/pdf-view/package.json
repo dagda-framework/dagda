@@ -1,0 +1,36 @@
+{
+  "$comment": "Packaging manifest for examples/pdf-view (--with-pdf smoke test); see docs/pdf.md.",
+  "id": "dev.dagda.PdfView",
+  "name": "Dagda PDF Viewer",
+  "executable": "pdf-view",
+  "version": "0.5.0",
+  "publisher": "Dagda contributors",
+  "summary": "A PDF page viewer built with Dagda",
+  "icons": [
+    "../../assets/brand/app-icon/dagda-d-32.png",
+    "../../assets/brand/app-icon/dagda-d-128.png",
+    "../../assets/brand/app-icon/dagda-d-256.png",
+    "../../assets/brand/app-icon/dagda-d-512.png"
+  ],
+  "categories": ["Utility"],
+  "document_types": [
+    {
+      "name": "PDF document",
+      "mime": "application/pdf",
+      "extensions": ["pdf"],
+      "uti": "com.adobe.pdf",
+      "open_with_only": true
+    }
+  ],
+  "opens_files": true,
+  "windows": {
+    "app_id": "{8D1F5A2B-4E9C-4B21-9A3E-71B5D4C20F11}"
+  },
+  "macos": {
+    "minimum_system_version": "13.0",
+    "category": "public.app-category.utilities"
+  },
+  "linux": {
+    "fonts": ["auto"]
+  }
+}

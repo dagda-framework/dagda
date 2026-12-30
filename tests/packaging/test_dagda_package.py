@@ -20,7 +20,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "scripts"))
 
-from dagda_package import icons, linux, macos, manifest, notices, pe, windows  # noqa: E402
+from dagda_package import icons, linux, macos, manifest, notices, pdf as pdf_pkg, pe, windows  # noqa: E402
 from dagda_package.util import OUT_MARKER, PackagingError, fresh_dir, prepare_out, remove_output, run  # noqa: E402
 
 COUNTER = ROOT / "examples" / "counter" / "package.json"
@@ -826,6 +826,227 @@ class URLSchemePackagingTests(unittest.TestCase):
             self.assertEqual(d["document_types"], [])
             self.assertEqual(d["executable"], "counter.exe")
             self.assertEqual(d["icon"], "counter.ico")
+
+
+class PdfPackagingTests(unittest.TestCase):
+    def test_without_with_pdf_has_no_pdfium_notices(self):
+        found = notices.static_notices([])
+        self.assertTrue(found)
+        for n in found:
+            self.assertNotIn("pdfium", str(n.file).lower(), n)
+            self.assertNotIn("pdfium", n.component.lower(), n)
+
+        with tempfile.TemporaryDirectory() as td:
+            lic_dir = Path(td) / "licenses"
+            lines = []
+            notices.add_static_notices(lines, manifest.load(COUNTER), lic_dir, "licenses/", "counter")
+            for p in lic_dir.iterdir():
+                self.assertNotIn("pdfium", p.name.lower(), p)
+            self.assertNotIn("pdfium", "\n".join(lines).lower())
+
+    def test_pdfium_lock_library_and_notices(self):
+        for target, rel in (
+            ("linux", Path("lib") / "libpdfium.so"),
+            ("macos", Path("lib") / "libpdfium.dylib"),
+            ("windows", Path("bin") / "pdfium.dll"),
+        ):
+            ver = pdf_pkg.pdfium_version(target)
+            self.assertTrue(ver.startswith("chromium-"), (target, ver))
+            with tempfile.TemporaryDirectory() as td:
+                fake_dir = Path(td)
+                with self.assertRaises(PackagingError) as cm:
+                    pdf_pkg.pdfium_library_path(target, pdfium_dir=fake_dir)
+                self.assertIn("setup-pdfium", str(cm.exception))
+                lib = fake_dir / rel
+                lib.parent.mkdir(parents=True, exist_ok=True)
+                lib.write_bytes(b"fake-pdfium")
+                self.assertEqual(pdf_pkg.pdfium_library_path(target, pdfium_dir=fake_dir), lib)
+
+        pdf_notes = pdf_pkg.pdfium_notices()
+        names = {n.file.name for n in pdf_notes}
+        self.assertIn("pdfium-BSD-3-Clause.txt", names)
+        self.assertIn("pdfium-binaries-MIT.txt", names)
+        self.assertIn("THIRD-PARTY-NOTICES.txt", names)
+
+    def test_cli_forwards_with_pdf_flags(self):
+        from dagda_package import cli
+        for target, mod in (("linux", linux), ("macos", macos), ("windows", windows)):
+            seen = {}
+            real_package, real_host = mod.package, cli._require_host
+            mod.package = lambda *a, **kw: seen.update(kw) or {}
+            cli._require_host = lambda *_: None
+            try:
+                with tempfile.TemporaryDirectory() as td, redirect_stdout(io.StringIO()):
+                    binary = Path(td) / "counter"
+                    helper = Path(td) / "helper"
+                    pdf_dir = Path(td) / "pdfium"
+                    binary.write_bytes(b"bin")
+                    helper.write_bytes(b"hlp")
+                    pdf_dir.mkdir()
+                    cli.main([target, "--manifest", str(COUNTER), "--binary", str(binary),
+                              "--out", str(Path(td) / "out1")])
+                    self.assertFalse(seen.get("with_pdf"))
+                    seen.clear()
+                    cli.main([target, "--manifest", str(COUNTER), "--binary", str(binary),
+                              "--out", str(Path(td) / "out2"),
+                              "--with-pdf", "--pdf-helper", str(helper), "--pdfium-dir", str(pdf_dir)])
+                    self.assertTrue(seen.get("with_pdf"))
+                    self.assertEqual(seen.get("pdf_helper"), helper.resolve())
+                    self.assertEqual(seen.get("pdfium_dir"), pdf_dir.resolve())
+            finally:
+                mod.package, cli._require_host = real_package, real_host
+
+    def test_linux_package_with_and_without_pdf(self):
+        import tarfile
+
+        class FakeProc:
+            def __init__(self, stdout=""):
+                self.stdout = stdout
+
+        m = manifest.load(COUNTER)
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            binary = root / "counter"
+            binary.write_bytes(b"elf-app")
+            helper = root / "dagda-pdf-render"
+            helper.write_bytes(b"elf-helper")
+            pdf_dir = root / "pdfium"
+            (pdf_dir / "lib").mkdir(parents=True)
+            (pdf_dir / "lib" / "libpdfium.so").write_bytes(b"elf-pdfium")
+
+            patchelf_calls = []
+            real_which = linux._which
+            real_closure = linux.library_closure
+            real_fonts = linux.find_fonts
+            real_run = linux.run
+
+            def fake_run(cmd, **kw):
+                s = [str(c) for c in cmd]
+                patchelf_calls.append(s)
+                if "--print-rpath" in s:
+                    return FakeProc("")
+                return FakeProc("")
+
+            linux._which = lambda tool: "/usr/bin/patchelf" if tool == "patchelf" else None
+            linux.library_closure = lambda _: {}
+            linux.find_fonts = lambda _: []
+            linux.run = fake_run
+            try:
+                out_no = prepare_out(root / "out-no")
+                with redirect_stdout(io.StringIO()):
+                    res_no = linux.package(m, binary, out_no, appimage=False, with_pdf=False)
+                app_dir_no = res_no["stage"] / "lib" / m.id
+                doc_dir_no = res_no["stage"] / "share" / "doc" / m.id
+                self.assertFalse((app_dir_no / "dagda-pdf-render").exists())
+                self.assertFalse((app_dir_no / "libpdfium.so").exists())
+                self.assertNotIn("pdfium", (doc_dir_no / "THIRD-PARTY.txt").read_text().lower())
+                self.assertFalse(any("pdfium" in p.name.lower() for p in (doc_dir_no / "licenses").iterdir()))
+
+                patchelf_calls.clear()
+                out_yes = prepare_out(root / "out-yes")
+                with redirect_stdout(io.StringIO()):
+                    res_yes = linux.package(
+                        m, binary, out_yes, appimage=False,
+                        with_pdf=True, pdf_helper=helper, pdfium_dir=pdf_dir,
+                    )
+                app_dir = res_yes["stage"] / "lib" / m.id
+                doc_dir = res_yes["stage"] / "share" / "doc" / m.id
+                self.assertTrue((app_dir / "dagda-pdf-render").is_file())
+                self.assertTrue((app_dir / "libpdfium.so").is_file())
+                third = (doc_dir / "THIRD-PARTY.txt").read_text()
+                self.assertIn("Bundled PDF renderer", third)
+                lic_names = [p.name for p in (doc_dir / "licenses").iterdir()]
+                self.assertTrue(any("pdfium-BSD-3-Clause.txt" in n for n in lic_names), lic_names)
+                self.assertTrue(any("THIRD-PARTY-NOTICES.txt" in n for n in lic_names), lic_names)
+                self.assertTrue(any("--set-rpath" in c and str(app_dir / "dagda-pdf-render") in c for c in patchelf_calls))
+                self.assertTrue(any("--set-rpath" in c and str(app_dir / "libpdfium.so") in c for c in patchelf_calls))
+                with tarfile.open(res_yes["tarball"], "r:gz") as tf:
+                    members = tf.getnames()
+                    self.assertTrue(any(name.endswith(f"/lib/{m.id}/dagda-pdf-render") for name in members))
+                    self.assertTrue(any(name.endswith(f"/lib/{m.id}/libpdfium.so") for name in members))
+            finally:
+                linux._which = real_which
+                linux.library_closure = real_closure
+                linux.find_fonts = real_fonts
+                linux.run = real_run
+
+    def test_macos_codesign_signs_pdf_helper_and_dylib(self):
+        calls = []
+        real_run = macos.run
+        macos.run = lambda cmd, **kw: calls.append([str(c) for c in cmd])
+        try:
+            with tempfile.TemporaryDirectory() as td:
+                app = Path(td) / "Counter.app"
+                (app / "Contents" / "Frameworks").mkdir(parents=True)
+                (app / "Contents" / "MacOS").mkdir(parents=True)
+                with open(app / "Contents" / "Info.plist", "wb") as f:
+                    plistlib.dump({"CFBundleExecutable": "counter"}, f)
+                (app / "Contents" / "Frameworks" / "libSDL3.0.dylib").write_bytes(b"")
+                (app / "Contents" / "MacOS" / "counter").write_bytes(b"")
+                (app / "Contents" / "MacOS" / "dagda-pdf-render").write_bytes(b"")
+                (app / "Contents" / "MacOS" / "libpdfium.dylib").write_bytes(b"")
+
+                macos.codesign(app, "Developer ID Application: Example (TEAM)", None, True, True, None, [])
+        finally:
+            macos.run = real_run
+
+        # Order: Frameworks dylib, MacOS libpdfium.dylib, MacOS dagda-pdf-render, outer app, verify.
+        self.assertEqual(len(calls), 5, calls)
+        self.assertTrue(calls[0][-1].endswith("libSDL3.0.dylib"), calls[0])
+        self.assertTrue(calls[1][-1].endswith("libpdfium.dylib"), calls[1])
+        self.assertTrue(calls[2][-1].endswith("dagda-pdf-render"), calls[2])
+        self.assertIn("runtime", calls[2])
+        self.assertTrue(calls[3][-1].endswith("Counter.app"), calls[3])
+        self.assertIn("--verify", calls[4])
+
+    def test_windows_package_with_and_without_pdf(self):
+        import zipfile
+
+        m = manifest.load(COUNTER)
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            binary = root / "counter.exe"
+            binary.write_bytes(b"pe-app")
+            helper = root / "dagda-pdf-render.exe"
+            helper.write_bytes(b"pe-helper")
+            pdf_dir = root / "pdfium"
+            (pdf_dir / "bin").mkdir(parents=True)
+            (pdf_dir / "bin" / "pdfium.dll").write_bytes(b"pe-pdfium")
+
+            real_closure = windows.dll_closure
+            real_check = windows.check_folder
+            real_vc = windows.vc_redist_dirs
+            windows.dll_closure = lambda *a, **kw: {}
+            windows.check_folder = lambda *a, **kw: []
+            windows.vc_redist_dirs = lambda: []
+            try:
+                out_no = prepare_out(root / "out-no")
+                with redirect_stdout(io.StringIO()):
+                    res_no = windows.package(m, binary, out_no, dll_dirs=[], installer=False, with_pdf=False)
+                self.assertFalse((res_no["folder"] / "dagda-pdf-render.exe").exists())
+                self.assertFalse((res_no["folder"] / "pdfium.dll").exists())
+                self.assertNotIn("pdfium", (res_no["folder"] / "THIRD-PARTY.txt").read_text().lower())
+
+                out_yes = prepare_out(root / "out-yes")
+                with redirect_stdout(io.StringIO()):
+                    res_yes = windows.package(
+                        m, binary, out_yes, dll_dirs=[], installer=False,
+                        with_pdf=True, pdf_helper=helper, pdfium_dir=pdf_dir,
+                    )
+                self.assertTrue((res_yes["folder"] / "dagda-pdf-render.exe").is_file())
+                self.assertTrue((res_yes["folder"] / "pdfium.dll").is_file())
+                self.assertIn("Bundled PDF renderer", (res_yes["folder"] / "THIRD-PARTY.txt").read_text())
+                lic_names = [p.name for p in (res_yes["folder"] / "licenses").iterdir()]
+                self.assertTrue(any("pdfium-BSD-3-Clause.txt" in n for n in lic_names), lic_names)
+                with zipfile.ZipFile(res_yes["zip"]) as zf:
+                    names = zf.namelist()
+                    self.assertTrue(any(n.endswith("/dagda-pdf-render.exe") for n in names))
+                    self.assertTrue(any(n.endswith("/pdfium.dll") for n in names))
+                    self.assertTrue(any("pdfium-BSD-3-Clause.txt" in n for n in names))
+            finally:
+                windows.dll_closure = real_closure
+                windows.check_folder = real_check
+                windows.vc_redist_dirs = real_vc
 
 
 class RedactionTests(unittest.TestCase):
