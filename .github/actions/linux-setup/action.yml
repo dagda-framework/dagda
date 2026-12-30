@@ -1,0 +1,19 @@
+name: Linux setup
+description: SDL3, FreeType, fonts and the other system packages, the pinned Odin compiler, and build/dagda-client, which many tests expect
+runs:
+  using: composite
+  steps:
+    - name: Install SDL3, FreeType, a font, and the WebAssembly linker
+      shell: bash
+      run: |
+        sudo apt-get update
+        sudo apt-get install -y --no-install-recommends weston xvfb xauth libsdl3-dev libfreetype-dev fonts-liberation fonts-nanum fonts-noto-core fonts-noto-cjk fonts-noto-color-emoji lld at-spi2-core dbus-x11 python3-gi gir1.2-atspi-2.0 libenchant-2-2 hunspell-en-us
+    - name: Install the pinned Odin compiler
+      shell: bash
+      run: bash scripts/setup-odin.sh
+    - name: Build the driver client
+      shell: bash
+      run: |
+        mkdir -p build
+        ./scripts/odin.sh build examples/dagda-client -collection:dagda=. -out:build/dagda-client
+
