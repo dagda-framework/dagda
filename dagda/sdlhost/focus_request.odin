@@ -159,6 +159,11 @@ host_focus_apply :: proc(h: ^Host, id: dagda.Object_Id) -> (result: Focus_Reques
 // that asks for no rebuild drops it), after the same checks against the new
 // frame. The last request_focus or request_text_focus of a callback wins.
 //
+// From a builder, the new frame does not exist yet, so only the composition
+// and open-menu refusals are immediate: the request is accepted and applies
+// at the end of that same rebuild if the new frame allows it, which focuses
+// an element that first appears in this build (including the first build).
+//
 // The move is a Tab move: a button gets the focus ring, a field its caret
 // (at the end of its text) and text input, App.on_focus_change hears what
 // focus left and entered, and a Toolbar remembers the member.
@@ -167,7 +172,16 @@ request_focus :: proc(id: dagda.Object_Id) -> bool {
 	if h == nil || !h.focus_restore_scope {
 		return false
 	}
-	if _, res := host_focus_request_target(h, id); res != .Ok {
+	if dispatch_in_builder {
+		// A builder runs before its frame exists: h.frame is still the
+		// previous frame (empty on the first build), so the element may not
+		// be in it yet. Only the checks that do not depend on the frame run
+		// here; the rest run against the new frame when the request is
+		// applied at the end of this rebuild.
+		if dagda.is_composing(&h.text_edit.session) || host_focus_overlay_open(h) {
+			return false
+		}
+	} else if _, res := host_focus_request_target(h, id); res != .Ok {
 		return false
 	}
 	host_clear_pending_focus_requests(h)
