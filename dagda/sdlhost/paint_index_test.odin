@@ -50,6 +50,13 @@ index_canvas :: proc(d: rawptr) -> dagda.Canvas {
 }
 
 @(private = "file")
+slice_equal :: proc(a, b: $T/[]$E) -> bool {
+	if len(a) != len(b) { return false }
+	for v, i in a { if v != b[i] { return false } }
+	return true
+}
+
+@(private = "file")
 index_pixels :: proc(h: ^Host, surf: ^sdl.Surface) -> []u8 {
 	host_draw(h)
 	_ = sdl.RenderPresent(h.renderer)
@@ -104,6 +111,7 @@ test_paint_index_matches_full_visit :: proc(t: ^testing.T) {
 		scroll_destroy(&h.scroll)
 		shadow_cache_destroy(&h.shadow_cache)
 		paint_index_destroy(&h.paint_index)
+		damage_destroy(&h.damage)
 		dagda.frame_destroy(&h.driver_frame)
 		dagda.frame_destroy(&h.frame)
 		delete(h.frame_el_index)
@@ -130,6 +138,28 @@ test_paint_index_matches_full_visit :: proc(t: ^testing.T) {
 		testing.expectf(t, len(h.paint_index.visit) < len(h.frame.elements) / 2,
 			"%s offset %v: visited %d of %d elements", label, off, len(h.paint_index.visit), len(h.frame.elements))
 		testing.expectf(t, mem.compare(full, indexed) == 0, "%s offset %v: indexed repaint paints other pixels than a full visit", label, off)
+
+		// The damage pass's tile hashes and the elements a partial repaint
+		// of a span would visit are the same with and without the index.
+		out := sdl.Rect{0, 0, 340, 250}
+		paint_index_disabled = true
+		damage_compute_hashes(h, 340, 250, 1, 1, out, out)
+		full_hashes := make([]u64, len(h.damage.cur_hashes), context.temp_allocator)
+		copy(full_hashes, h.damage.cur_hashes[:])
+		spans := [?]sdl.Rect{{0, 30, 340, 40}, {0, 180, 340, 70}}
+		full_cands: [len(spans)][]int
+		for sp, i in spans {
+			c := damage_collect_candidates(h, sp, 1, 1)
+			full_cands[i] = make([]int, len(c), context.temp_allocator)
+			copy(full_cands[i], c)
+		}
+		paint_index_disabled = false
+		damage_compute_hashes(h, 340, 250, 1, 1, out, out)
+		testing.expectf(t, slice_equal(full_hashes, h.damage.cur_hashes[:]), "%s offset %v: tile hashes differ with the index", label, off)
+		for sp, i in spans {
+			c := damage_collect_candidates(h, sp, 1, 1)
+			testing.expectf(t, slice_equal(full_cands[i], c), "%s offset %v: span %v candidates %v, without the index %v", label, off, sp, c, full_cands[i])
+		}
 	}
 	offsets := [?]f32{0, 34, 51.5, 400, 1999, 3000, 5000, 120, 0}
 	for off in offsets {
@@ -141,4 +171,80 @@ test_paint_index_matches_full_visit :: proc(t: ^testing.T) {
 		if !testing.expect(t, host_rebuild_frame(&h)) { return }
 		compare(t, &h, surf, "rebuilt", off)
 	}
+}
+
+// overlay_motion_prepare_buttons skips the pass when nothing a button's
+// colours depend on changed, and when only hover or press moved it
+// reconciles just those buttons: a full pass afterwards finds nothing left.
+@(test)
+test_button_prepare_reconciles_only_what_changed :: proc(t: ^testing.T) {
+	sync.mutex_guard(&sdl_test_mu)
+	a: Index_App
+	for i in 0 ..< INDEX_ROWS {
+		a.texts[i] = fmt.aprintf("Order %d", 4100 + i)
+	}
+	defer for s in a.texts { delete(s) }
+	h: Host
+	h.viewport = {340, 250}
+	h.menu.highlighted = -1
+	h.overlay_motion.enabled = true
+	defer {
+		overlay_motion_destroy(&h.overlay_motion)
+		transition_state_destroy(&h.transitions)
+		scroll_destroy(&h.scroll)
+		paint_index_destroy(&h.paint_index)
+		dagda.frame_destroy(&h.driver_frame)
+		dagda.frame_destroy(&h.frame)
+		delete(h.frame_el_index)
+	}
+	h.app = {user_data = &a, canvas = index_canvas, scroll_containers = a.containers[:]}
+	if !testing.expect(t, host_rebuild_frame(&h)) { return }
+
+	snapshot :: proc(h: ^Host) -> map[dagda.Object_Id]Button_Color_Motion {
+		m := make(map[dagda.Object_Id]Button_Color_Motion, len(h.overlay_motion.button_colors), context.temp_allocator)
+		for id, b in h.overlay_motion.button_colors { m[id] = b }
+		return m
+	}
+	same :: proc(a, b: map[dagda.Object_Id]Button_Color_Motion) -> bool {
+		if len(a) != len(b) { return false }
+		for id, v in a {
+			w, ok := b[id]
+			if !ok || v.fill_target != w.fill_target || v.border_target != w.border_target || v.text_target != w.text_target || v.active != w.active {
+				return false
+			}
+		}
+		return true
+	}
+
+	overlay_motion_prepare_buttons(&h)
+	testing.expect_value(t, len(h.overlay_motion.button_colors), INDEX_ROWS)
+	full := h.overlay_motion.prep_full
+
+	// Nothing changed: no pass.
+	overlay_motion_prepare_buttons(&h)
+	testing.expect_value(t, h.overlay_motion.prep_full, full)
+
+	// Hover one button, then press another while hovering a third.
+	steps := [?]Button_Prepare_State{
+		{has_hovered = true, hovered = 1003},
+		{has_hovered = true, hovered = 1203, has_pressed = true, pressed = 1203},
+		{has_hovered = true, hovered = 1013},
+		{},
+	}
+	for st, i in steps {
+		h.has_hovered, h.hovered_id = st.has_hovered, st.hovered
+		h.has_pressed, h.pressed_id = st.has_pressed, st.pressed
+		overlay_motion_prepare_buttons(&h)
+		testing.expectf(t, h.overlay_motion.prep_full == full, "step %d took a full pass", i)
+		after := snapshot(&h)
+		h.overlay_motion.prep_valid = false
+		overlay_motion_prepare_buttons(&h)
+		full = h.overlay_motion.prep_full
+		testing.expectf(t, same(after, h.overlay_motion.button_colors), "step %d: a full pass changed what the hover-only pass left", i)
+	}
+
+	// A rebuild takes a full pass.
+	if !testing.expect(t, host_rebuild_frame(&h)) { return }
+	overlay_motion_prepare_buttons(&h)
+	testing.expect_value(t, h.overlay_motion.prep_full, full + 1)
 }

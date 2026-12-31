@@ -2318,7 +2318,10 @@ host_draw_region :: proc(
 	if only == nil && !pop_entering {
 		// A full repaint visits only what can reach the region (#506).
 		if visits, ok := paint_index_visits(h, &cull, output_clip); ok {
-			only = visits
+			// A copy: drawing an element can draw a region again (a backdrop),
+			// which reuses the index's list.
+			only = make([]int, len(visits), context.temp_allocator)
+			copy(only, visits)
 		}
 	}
 	visit_n := only != nil ? len(only) : len(h.frame.elements)

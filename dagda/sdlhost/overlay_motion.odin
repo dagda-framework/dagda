@@ -2,6 +2,7 @@ package sdlhost
 
 import "core:c"
 import "core:math"
+import "core:mem"
 import "core:os"
 import "core:strings"
 import "dagda:dagda"
@@ -79,6 +80,11 @@ Overlay_Motion_State :: struct {
 	tooltip:       Overlay_Fade_Slot,
 	dropdown:      Overlay_Fade_Slot,
 	button_colors: map[dagda.Object_Id]Button_Color_Motion,
+	// What overlay_motion_prepare_buttons last reconciled against.
+	prep_valid:    bool,
+	prep_key:      Button_Prepare_Key,
+	prep_state:    Button_Prepare_State,
+	prep_full:     u64, // full passes so far (tests read it)
 	scratch_tex:   ^sdl.Texture,
 	scratch_ren:   ^sdl.Renderer,
 	scratch_w:     c.int,
@@ -527,52 +533,131 @@ overlay_motion_prepare_buttons :: proc(h: ^Host) {
 	if h == nil || !h.overlay_motion.enabled || host_reduced_motion(h) {
 		return
 	}
+	om := &h.overlay_motion
+	// A button's target colours depend on the frame (its own fields, toggle,
+	// dropdown and picker tables), the palette, the chrome, the button style
+	// table, and which button is hovered, pressed or space-pending. With
+	// none of them changed there is nothing to reconcile; when only the
+	// pointer or key state changed, only the buttons it names (#506).
+	key := button_prepare_key(h)
+	state := Button_Prepare_State{h.has_hovered, h.hovered_id, h.has_pressed, h.pressed_id, h.focus.has_space_pending, h.focus.space_pending_id}
 	recount := false
+	if om.prep_valid && om.prep_key == key {
+		if om.prep_state == state {
+			return
+		}
+		before := om.prep_state
+		ids := [6]dagda.Object_Id{}
+		n := 0
+		for pair in ([?]struct{has: bool, id: dagda.Object_Id}{
+			{before.has_hovered, before.hovered}, {state.has_hovered, state.hovered},
+			{before.has_pressed, before.pressed}, {state.has_pressed, state.pressed},
+			{before.has_space, before.space}, {state.has_space, state.space}}) {
+			if !pair.has { continue }
+			seen := false
+			for id in ids[:n] { if id == pair.id { seen = true } }
+			if !seen { ids[n] = pair.id; n += 1 }
+		}
+		for id in ids[:n] {
+			if el, ok := host_find_element(h, id); ok && el.kind == .Button {
+				button_prepare_one(h, el, &recount)
+			}
+		}
+		om.prep_state = state
+		if recount {
+			overlay_recount_active(om)
+		}
+		return
+	}
 	for el in h.frame.elements {
-		if el.kind != .Button {
-			continue
-		}
-		target_fill, target_border, target_text, pressed, has_active_surface := button_target_colors(h, el)
-		if has_active_surface {
-			if _, had := h.overlay_motion.button_colors[el.info.id]; had {
-				delete_key(&h.overlay_motion.button_colors, el.info.id)
-				recount = true
-			}
-			continue
-		}
-		tf := dagda.Color{target_fill.r, target_fill.g, target_fill.b, target_fill.a}
-		tb := dagda.Color{target_border.r, target_border.g, target_border.b, target_border.a}
-		tt := dagda.Color{target_text.r, target_text.g, target_text.b, target_text.a}
-		if existing, found := &h.overlay_motion.button_colors[el.info.id]; found {
-			if existing.fill_target != tf || existing.border_target != tb || existing.text_target != tt {
-				existing.fill_from = existing.fill_cur
-				existing.border_from = existing.border_cur
-				existing.text_from = existing.text_cur
-				existing.fill_target = tf
-				existing.border_target = tb
-				existing.text_target = tt
-				existing.elapsed_ms = 0
-				existing.duration_ms = pressed ? BUTTON_PRESS_MS : BUTTON_HOVER_MS
-				existing.active = true
-				recount = true
-				h.needs_redraw = true
-			}
-		} else {
-			h.overlay_motion.button_colors[el.info.id] = {
-				fill_from     = tf,
-				fill_cur      = tf,
-				fill_target   = tf,
-				border_from   = tb,
-				border_cur    = tb,
-				border_target = tb,
-				text_from     = tt,
-				text_cur      = tt,
-				text_target   = tt,
-			}
+		if el.kind == .Button {
+			button_prepare_one(h, el, &recount)
 		}
 	}
+	om.prep_valid, om.prep_key, om.prep_state = true, key, state
+	om.prep_full += 1
 	if recount {
-		overlay_recount_active(&h.overlay_motion)
+		overlay_recount_active(om)
+	}
+}
+
+@(private = "package")
+Button_Prepare_Key :: struct {
+	build_gen:   u64,
+	elements:    rawptr,
+	n:           int,
+	styles:      rawptr,
+	styles_n:    int,
+	palette:     u64, // hash of host_palette and host_chrome
+}
+
+@(private = "package")
+Button_Prepare_State :: struct {
+	has_hovered: bool,
+	hovered:     dagda.Object_Id,
+	has_pressed: bool,
+	pressed:     dagda.Object_Id,
+	has_space:   bool,
+	space:       dagda.Object_Id,
+}
+
+@(private = "file")
+button_prepare_key :: proc(h: ^Host) -> Button_Prepare_Key {
+	pal := host_palette(h)
+	ch := host_chrome(h)
+	hv: u64 = 14695981039346656037
+	for b in mem.ptr_to_bytes(&pal) { hv = (hv ~ u64(b)) * 1099511628211 }
+	for b in mem.ptr_to_bytes(&ch) { hv = (hv ~ u64(b)) * 1099511628211 }
+	return {
+		build_gen = h.scroll.build_gen,
+		elements  = raw_data(h.frame.elements),
+		n         = len(h.frame.elements),
+		styles    = raw_data(h.button_styles),
+		styles_n  = len(h.button_styles),
+		palette   = hv,
+	}
+}
+
+// button_prepare_one reconciles one button's colour targets.
+@(private = "file")
+button_prepare_one :: proc(h: ^Host, el: dagda.Resolved_Element, recount: ^bool) {
+	target_fill, target_border, target_text, pressed, has_active_surface := button_target_colors(h, el)
+	if has_active_surface {
+		if _, had := h.overlay_motion.button_colors[el.info.id]; had {
+			delete_key(&h.overlay_motion.button_colors, el.info.id)
+			recount^ = true
+		}
+		return
+	}
+	tf := dagda.Color{target_fill.r, target_fill.g, target_fill.b, target_fill.a}
+	tb := dagda.Color{target_border.r, target_border.g, target_border.b, target_border.a}
+	tt := dagda.Color{target_text.r, target_text.g, target_text.b, target_text.a}
+	if existing, found := &h.overlay_motion.button_colors[el.info.id]; found {
+		if existing.fill_target != tf || existing.border_target != tb || existing.text_target != tt {
+			existing.fill_from = existing.fill_cur
+			existing.border_from = existing.border_cur
+			existing.text_from = existing.text_cur
+			existing.fill_target = tf
+			existing.border_target = tb
+			existing.text_target = tt
+			existing.elapsed_ms = 0
+			existing.duration_ms = pressed ? BUTTON_PRESS_MS : BUTTON_HOVER_MS
+			existing.active = true
+			recount^ = true
+			h.needs_redraw = true
+		}
+	} else {
+		h.overlay_motion.button_colors[el.info.id] = {
+			fill_from     = tf,
+			fill_cur      = tf,
+			fill_target   = tf,
+			border_from   = tb,
+			border_cur    = tb,
+			border_target = tb,
+			text_from     = tt,
+			text_cur      = tt,
+			text_target   = tt,
+		}
 	}
 }
 
