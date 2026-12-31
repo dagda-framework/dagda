@@ -1026,6 +1026,46 @@ test_paint_cull_far_outside_is_conservative :: proc(t: ^testing.T) {
 	}
 	h.frame.shadows = nil
 
+	// A graphic's own shadow, and a surface's, keep shapes in the fast
+	// rejection too: their reach is in the margins (#506).
+	shadowed := [?]Graphic{
+		{id = 1, fill = {40, 40, 40, 255}, stroke = {200, 0, 0, 255}, stroke_width = 12,
+		 shadow = {offset = {0, 80}, blur = 50, spread = 10, color = {0, 0, 0, 160}}},
+		{id = 2, fill = {240, 240, 240, 255},
+		 surface = dagda.Surface{color = {240, 240, 240, 255}, shadow = dagda.Shadow{offset = {0, -70}, blur = 36, spread = 4, color = {0, 0, 0, 120}}}},
+	}
+	h.app.graphics = shadowed[:]
+	h.table_facts_valid = false
+	for scale in ([?]f32{1, 2}) {
+		c := paint_cull_begin(&h, scale, scale)
+		testing.expect(t, c.enabled && c.shapes, "graphic shadows keep shapes in the fast rejection")
+		for cs in cases {
+			rejected := 0
+			for y := f32(-4000); y <= 4000; y += 7 {
+				box := dagda.Rect{100, y, 200, 30}
+				el := dagda.Resolved_Element{info = {id = cs.id}, kind = cs.kind, text = cs.text, bounds = box}
+				if paint_cull_far_outside(&c, el, box, clip) {
+					rejected += 1
+					paint := damage_element_bounds_px(&h, el, box, scale, scale, clip)
+					testing.expectf(t, paint.w <= 0 || paint.h <= 0,
+						"with graphic shadows: %v %q at y=%v scale %v: culled, but the damage pass paints %v", cs.kind, cs.text, y, scale, paint)
+					// The frame here has no resolved shadow table, so check the
+					// graphic's own shadow directly.
+					if g, ok := host_graphic_of(&h, cs.id); ok {
+						if sh, has := graphic_resolved_shadow(g); has {
+							_, y0, _, y1, valid := dagda.shadow_extent({box.x * scale, box.y * scale, box.width * scale, box.height * scale}, 0, sh, scale, scale)
+							testing.expectf(t, !valid || y1 <= int(clip.y) || y0 >= int(clip.y + clip.h),
+								"with graphic shadows: %v at y=%v scale %v: culled, but its shadow reaches rows %v..%v", cs.kind, y, scale, y0, y1)
+						}
+					}
+				}
+			}
+			testing.expectf(t, rejected > 0, "with graphic shadows: %v %q: no far row rejected", cs.kind, cs.text)
+		}
+	}
+	h.app.graphics = graphics[:]
+	h.table_facts_valid = false
+
 	// A frame with rotations turns the shortcut off.
 	rotations := [?]dagda.Element_Rotation{{id = 99, angle_degrees = 30}}
 	h.frame.rotations = rotations[:]
