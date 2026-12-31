@@ -68,6 +68,10 @@ Shadow_Cache_Entry :: struct {
 	pixels:   []u8, // straight-alpha RGBA32, w * h * 4
 	bytes:    i64,
 	last_use: u64,
+	// The pixels uploaded once for a GPU renderer (shadow_composite_gpu),
+	// and the renderer that owns the texture.
+	texture:          ^sdl.Texture,
+	texture_renderer: ^sdl.Renderer,
 }
 
 Shadow_Cache :: struct {
@@ -77,6 +81,11 @@ Shadow_Cache :: struct {
 	rasters:     u64,           // rasterizations so far (tests and benchmarks read it)
 	paint_time:  time.Duration, // time spent compositing shadows so far, likewise
 	readbacks:   u64,           // backbuffer read-backs so far, likewise
+	gpu_blends:  u64,           // shadows the GPU blended (shadow_composite_gpu), likewise
+	// DAGDA_SHADOW_GPU_BLEND=0 keeps the exact read-back blend on a GPU
+	// renderer too; read on the first shadow.
+	gpu_blend_env_read: bool,
+	gpu_blend_env_off:  bool,
 	// Exact blend tables per source channel value and for alpha (see
 	// Blend_Table), the streaming texture composites upload through, and the
 	// canvas elements whose shadows an earlier batch drew this frame.
@@ -92,6 +101,7 @@ Shadow_Cache :: struct {
 shadow_cache_destroy :: proc(c: ^Shadow_Cache) {
 	for _, entry in c.entries {
 		delete(entry.pixels)
+		if entry.texture != nil { sdl.DestroyTexture(entry.texture) }
 	}
 	delete(c.entries)
 	for _, t in c.blend_tables {
@@ -117,6 +127,7 @@ shadow_frame_begin :: proc(c: ^Shadow_Cache) {
 shadow_cache_remove :: proc(c: ^Shadow_Cache, key: Shadow_Cache_Key) {
 	if entry, ok := c.entries[key]; ok {
 		delete(entry.pixels)
+		if entry.texture != nil { sdl.DestroyTexture(entry.texture) }
 		c.total_bytes = max(c.total_bytes - entry.bytes, 0)
 		delete_key(&c.entries, key)
 	}
@@ -931,6 +942,19 @@ shadow_composite :: proc(h: ^Host, items: []Shadow_Item) -> bool {
 	if len(items) == 0 {
 		return false
 	}
+	if !c.gpu_blend_env_read {
+		val, set := damage_env_bool(SHADOW_ENV_GPU_BLEND)
+		c.gpu_blend_env_read, c.gpu_blend_env_off = true, set && !val
+	}
+	if shadow_gpu_blend && !c.gpu_blend_env_off && host_is_main_target(h) && !renderer_is_software(r) {
+		started := time.tick_now()
+		defer c.paint_time += time.tick_since(started)
+		done := true
+		for &it in items {
+			done = shadow_composite_gpu(h, &it) && done
+		}
+		return done
+	}
 	// The read-back below runs the queued drawing anyway; do it first so
 	// paint_time counts the shadows' own work.
 	_ = sdl.FlushRenderer(r)
@@ -1058,6 +1082,80 @@ shadow_composite :: proc(h: ^Host, items: []Shadow_Item) -> bool {
 		done = sdl.RenderTexture(r, tex, &src, &dr) && done
 	}
 	return done
+}
+
+// shadow_gpu_blend lets a GPU renderer blend shadows itself
+// (shadow_composite_gpu) instead of reading the backbuffer back for the
+// exact CPU blend. The software renderer always takes the exact blend.
+// Tests turn it off to compare the two.
+@(private = "package")
+shadow_gpu_blend := true
+
+SHADOW_ENV_GPU_BLEND :: "DAGDA_SHADOW_GPU_BLEND"
+
+@(private = "package")
+renderer_is_software :: proc(r: ^sdl.Renderer) -> bool {
+	return r != nil && string(sdl.GetRendererName(r)) == "software"
+}
+
+// shadow_composite_gpu blends one shadow over the backbuffer with the
+// renderer's own blend, from a texture of its cached raster that is
+// uploaded once. Reading the backbuffer back waits for the GPU to finish
+// everything drawn so far, a stall of a millisecond or more per shadow;
+// the GPU blend can differ from the exact table blend by one level in a
+// channel. A raster too large to cache goes through a one-off texture.
+@(private = "file")
+shadow_composite_gpu :: proc(h: ^Host, it: ^Shadow_Item) -> bool {
+	r := h.renderer
+	c := &h.shadow_cache
+	pixels, owned, pok := shadow_pixels(h, &it.job, &it.reg)
+	if !pok {
+		return false
+	}
+	if owned {
+		delete(pixels)
+		return shadow_composite_texture(h, it)
+	}
+	entry, found := &c.entries[it.reg.key]
+	if !found {
+		return shadow_composite_texture(h, it)
+	}
+	rg := it.reg
+	if entry.texture == nil || entry.texture_renderer != r {
+		if entry.texture != nil && entry.texture_renderer == r {
+			sdl.DestroyTexture(entry.texture)
+		}
+		entry.texture = nil
+		tex := sdl.CreateTexture(r, .RGBA32, .STATIC, i32(rg.w), i32(rg.ht))
+		if tex == nil {
+			return false
+		}
+		_ = sdl.SetTextureBlendMode(tex, sdl.BLENDMODE_BLEND)
+		_ = sdl.SetTextureScaleMode(tex, .NEAREST)
+		if !sdl.UpdateTexture(tex, nil, raw_data(entry.pixels), i32(rg.w * 4)) {
+			sdl.DestroyTexture(tex)
+			return false
+		}
+		entry.texture, entry.texture_renderer = tex, r
+	}
+	bw := rg.bx1 - rg.bx0
+	bh := rg.by1 - rg.by0
+	if bw <= 0 || bh <= 0 {
+		return true
+	}
+	// Only the region's pixels change, as with the read-back blend.
+	area := sdl.Rect{i32(rg.bx0), i32(rg.by0), i32(bw), i32(bh)}
+	prev_clip: sdl.Rect
+	had_clip := sdl.RenderClipEnabled(r)
+	if had_clip {
+		sdl.GetRenderClipRect(r, &prev_clip)
+	}
+	defer text_box_pop_clip(r, prev_clip, had_clip)
+	sdl.SetRenderClipRect(r, &area)
+	src := sdl.FRect{f32(rg.bx0 - rg.rx0), f32(rg.by0 - rg.ry0), f32(bw), f32(bh)}
+	dst := sdl.FRect{f32(rg.bx0), f32(rg.by0), f32(bw), f32(bh)}
+	c.gpu_blends += 1
+	return sdl.RenderTexture(r, entry.texture, &src, &dst)
 }
 
 // shadow_composite_texture blends one shadow with the renderer's own blend

@@ -376,6 +376,10 @@ test_continuous_corners_gpu_parity :: proc(t: ^testing.T) {
 		return
 	}
 	defer sdl.Quit()
+	// Corner edges over shadows are compared within 2 levels, so shadows take
+	// the exact blend; test_shadow_gpu_parity checks the GPU's own blend.
+	shadow_gpu_blend = false
+	defer shadow_gpu_blend = true
 
 	for scale in 1 ..= 2 {
 		w := i32(CORNER_W * scale)

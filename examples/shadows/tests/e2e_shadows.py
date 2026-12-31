@@ -185,8 +185,10 @@ def main():
             if g[:2] != imgs[k][:2]:
                 print(f"e2e_shadows: {gpu['SDL_RENDER_DRIVER']} {k}x skipped: the window was {g[0]}x{g[1]}")
                 continue
-            # Shadow-only regions are bit-exact: below and beside the card,
-            # the hard shadow, below the ellipse, around the arrow. Glyph
+            # Shadow-only regions: below and beside the card, the hard
+            # shadow, below the ellipse, around the arrow. A GPU renderer
+            # blends each shadow's cached raster itself, which can differ
+            # from the exact software blend by one level per channel. Glyph
             # and anti-aliased shape edges are blended by each renderer's
             # own arithmetic (#300) and are compared within 2 levels.
             exact = [(80, 262, 380, 300), (382, 90, 410, 260), (50, 90, 78, 260),
@@ -195,7 +197,8 @@ def main():
             for x0, y0, x1, y1 in exact:
                 for y in range(y0 * k, y1 * k):
                     for x in range(x0 * k, x1 * k):
-                        assert pixel(g, x, y) == pixel(imgs[k], x, y), (
+                        d = max(abs(a - b) for a, b in zip(pixel(g, x, y), pixel(imgs[k], x, y)))
+                        assert d <= 1, (
                             f"{gpu['SDL_RENDER_DRIVER']} {k}x at ({x},{y}): {pixel(g, x, y)} vs software {pixel(imgs[k], x, y)}")
             # Outside those regions, glyph and anti-aliased shape edges differ
             # by each renderer's rounding (#300, #319): drivers such as Mesa's

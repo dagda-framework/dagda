@@ -112,7 +112,7 @@ Damage_State :: struct {
 	line_scratch_format: sdl.PixelFormat,
 }
 
-@(private = "file")
+@(private = "package")
 damage_env_bool :: proc(name: string) -> (val: bool, set: bool) {
 	buf: [32]u8
 	raw, err := os.lookup_env_buf(buf[:], name)

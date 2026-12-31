@@ -204,7 +204,10 @@ def main() -> int:
             sw_dir.mkdir()
             gl_dir.mkdir()
             sw_env = dict(os.environ, SDL_VIDEODRIVER="dummy", SDL_RENDER_DRIVER="software", SDL_AUDIODRIVER="dummy")
-            gl_env = dict(os.environ, SDL_VIDEODRIVER="offscreen", SDL_RENDER_DRIVER="opengl", SDL_AUDIODRIVER="dummy")
+            # Corners over a shadow are compared with the exact shadow blend:
+            # the GPU's own shadow blend (docs/shadows.md) would add a level.
+            gl_env = dict(os.environ, SDL_VIDEODRIVER="offscreen", SDL_RENDER_DRIVER="opengl", SDL_AUDIODRIVER="dummy",
+                          DAGDA_SHADOW_GPU_BLEND="0")
             subprocess.run([str(app_bin), "--size", size_arg, "--final-frame", str(sw_dir)], env=sw_env, check=True, timeout=60, stdout=subprocess.DEVNULL)
             gl_res = subprocess.run([str(app_bin), "--size", size_arg, "--final-frame", str(gl_dir)], env=gl_env, timeout=60, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
             if gl_res.returncode != 0 or not (gl_dir / "frame.png").exists():

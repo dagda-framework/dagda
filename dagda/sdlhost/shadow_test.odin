@@ -606,28 +606,43 @@ test_shadow_gpu_parity :: proc(t: ^testing.T) {
 		ow, oh: i32
 		testing.expect(t, sdl.GetCurrentRenderOutputSize(gr, &ow, &oh))
 		if !testing.expectf(t, ow == w && oh == h_px, "GPU output %dx%d, want %dx%d", ow, oh, w, h_px) { return }
-		a2: Shadow_Test_App
-		h2: Host
-		ok2 := render_scene(t, &h2, &s, &a2, gr)
-		if !ok2 { return }
-		defer shadow_test_destroy(&h2)
-		area := sdl.Rect{0, 0, w, h_px}
-		read := sdl.RenderReadPixels(gr, &area)
-		if !testing.expectf(t, read != nil, "RenderReadPixels: %s", sdl.GetError()) { return }
-		defer sdl.DestroySurface(read)
-		diffs := 0
-		first: [2]i32
-		for y in 0 ..< h_px {
-			for x in 0 ..< w {
-				if px_at(read, x, y) != px_at(surface, x, y) {
-					if diffs == 0 { first = {x, y} }
-					diffs += 1
+		// The read-back blend is exact; the GPU's own blend (the default on a
+		// GPU renderer) may be one level off in a channel, and must not read
+		// the backbuffer back.
+		for gpu_blend in ([?]bool{false, true}) {
+			shadow_gpu_blend = gpu_blend
+			defer shadow_gpu_blend = true
+			a2: Shadow_Test_App
+			h2: Host
+			ok2 := render_scene(t, &h2, &s, &a2, gr)
+			if !ok2 { return }
+			defer shadow_test_destroy(&h2)
+			area := sdl.Rect{0, 0, w, h_px}
+			read := sdl.RenderReadPixels(gr, &area)
+			if !testing.expectf(t, read != nil, "RenderReadPixels: %s", sdl.GetError()) { return }
+			defer sdl.DestroySurface(read)
+			tolerance := gpu_blend ? 1 : 0
+			diffs, worst := 0, 0
+			first: [2]i32
+			for y in 0 ..< h_px {
+				for x in 0 ..< w {
+					a, b := px_at(read, x, y), px_at(surface, x, y)
+					d := max(abs(int(a.r) - int(b.r)), abs(int(a.g) - int(b.g)), abs(int(a.b) - int(b.b)), abs(int(a.a) - int(b.a)))
+					worst = max(worst, d)
+					if d > tolerance {
+						if diffs == 0 { first = {x, y} }
+						diffs += 1
+					}
 				}
 			}
+			testing.expectf(t, diffs == 0, "%s %dx gpu_blend=%v: %d pixels differ from software by more than %d, first at %v: %v vs %v",
+				gpu, scale, gpu_blend, diffs, tolerance, first, px_at(read, first.x, first.y), px_at(surface, first.x, first.y))
+			if gpu_blend {
+				testing.expectf(t, h2.shadow_cache.gpu_blends > 0 && h2.shadow_cache.readbacks == 0,
+					"%s %dx: %d GPU blends, %d read-backs", gpu, scale, h2.shadow_cache.gpu_blends, h2.shadow_cache.readbacks)
+			}
+			log.infof("%s %dx gpu_blend=%v: largest channel difference from software %d", gpu, scale, gpu_blend, worst)
 		}
-		testing.expectf(t, diffs == 0, "%s %dx: %d pixels differ from software, first at %v: %v vs %v",
-			gpu, scale, diffs, first, px_at(read, first.x, first.y), px_at(surface, first.x, first.y))
-		log.infof("%s %dx: %d pixels equal to software", gpu, scale, w * h_px)
 	}
 }
 

@@ -67,10 +67,12 @@ SHADOW_ID = 14
 SHADOW_RECT = (16, 306, 100, 48)
 SHADOW_PX = (120, 330)  # inside its hard shadow, right of the face
 
-# Bit-exact GPU regions for shadows. The hard strip is inside the blur-0
-# offset and clear of the shape edge. The soft strip is the gap under the
-# raised button, clear of both faces. Glyphs and anti-aliased edges are
-# not in either (#319).
+# GPU regions for shadows. The hard strip is inside the blur-0 offset and
+# clear of the shape edge. The soft strip is the gap under the raised
+# button, clear of both faces. Glyphs and anti-aliased edges are not in
+# either (#319). A GPU renderer blends a shadow's cached raster itself, so
+# these pixels may differ from software by SHADOW_GPU_LEVELS per channel.
+SHADOW_GPU_LEVELS = 1
 SHADOW_EXACT = (
     (118, 322, 123, 338),
     (210, 160, 270, 166),
@@ -386,7 +388,7 @@ def gpu_regions(scale):
     own anti-aliased edge is CPU coverage composited exactly, so it is in;
     glyphs and #300 flat contours are blended by each renderer's own
     arithmetic (#319) and are left out."""
-    regions = [(16, 16, 112, 80), (383, 15, 465, 97), *SHADOW_EXACT, *EDGE_BOXES]
+    regions = [(16, 16, 112, 80), (383, 15, 465, 97), *EDGE_BOXES]
     for x0 in SKIN_XS:
         regions += [
             (x0, SKIN_Y, x0 + 140, SKIN_Y + 10),
@@ -431,6 +433,12 @@ def gpu_parity(app_bin, tmp, sw):
                 for x in range(x0 * scale, x1 * scale):
                     g, s = pixel(gbuf, gw, x, y), pixel(buf, w, x, y)
                     assert g == s, f"{name} {scale}x at ({x},{y}): {g} vs software {s}"
+        for x0, y0, x1, y1 in SHADOW_EXACT:
+            for y in range(y0 * scale, y1 * scale):
+                for x in range(x0 * scale, x1 * scale):
+                    g, s = pixel(gbuf, gw, x, y), pixel(buf, w, x, y)
+                    d = max(abs(a - b) for a, b in zip(g, s))
+                    assert d <= SHADOW_GPU_LEVELS, f"{name} {scale}x shadow at ({x},{y}): {g} vs software {s}"
         for x, y in GPU_SAMPLES:
             g, s = pixel(gbuf, gw, x * scale, y * scale), pixel(buf, w, x * scale, y * scale)
             assert g == s, f"{name} {scale}x sample ({x},{y}): {g} vs software {s}"
@@ -438,7 +446,7 @@ def gpu_parity(app_bin, tmp, sw):
         checked.append(f"{scale}x")
     if not checked:
         return f"no GPU parity on this host ({name})"
-    return f"exact {name} parity at {', '.join(checked)}"
+    return f"exact {name} parity at {', '.join(checked)} (shadows within {SHADOW_GPU_LEVELS})"
 
 
 def live_states(app_bin, client_bin, tmp):
