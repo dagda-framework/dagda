@@ -1884,7 +1884,7 @@ damage_hash_overlays :: proc(h: ^Host, output_clip: sdl.Rect, scale_x, scale_y: 
 	}
 }
 
-@(private = "file")
+@(private = "package")
 damage_compute_hashes :: proc(
 	h: ^Host,
 	out_w, out_h: c.int,
@@ -1934,7 +1934,13 @@ damage_compute_hashes :: proc(
 	}
 
 	cull := paint_cull_begin(h, scale_x, scale_y)
-	for el, el_index in h.frame.elements {
+	// Rows the paint index leaves out are ones the cull below would reject,
+	// so they add nothing to any tile (#506).
+	visits, indexed := paint_index_visits(h, &cull, output_clip)
+	visit_n := indexed ? len(visits) : len(h.frame.elements)
+	for visit in 0 ..< visit_n {
+		el_index := indexed ? visits[visit] : visit
+		el := h.frame.elements[el_index]
 		in_pop := h.popover.has_tail && el_index >= h.popover.tail_start && el_index < h.popover.tail_end
 		if in_pop {
 			if !pop_shown {
@@ -2804,12 +2810,16 @@ damage_draw_frame :: proc(h: ^Host) {
 // paint inside span: everything except what paint_cull_far_outside rules out.
 // Popover tail members always stay, since the tail's first member paints the
 // panel. The slice is valid until the next call.
-@(private = "file")
+@(private = "package")
 damage_collect_candidates :: proc(h: ^Host, span: sdl.Rect, scale_x, scale_y: f32) -> []int {
 	d := &h.damage
 	clear(&d.candidates)
 	cull := paint_cull_begin(h, scale_x, scale_y)
-	for el, el_index in h.frame.elements {
+	visits, indexed := paint_index_visits(h, &cull, span)
+	visit_n := indexed ? len(visits) : len(h.frame.elements)
+	for visit in 0 ..< visit_n {
+		el_index := indexed ? visits[visit] : visit
+		el := h.frame.elements[el_index]
 		in_pop := h.popover.has_tail && el_index >= h.popover.tail_start && el_index < h.popover.tail_end
 		if !in_pop && paint_cull_far_outside(&cull, el, transition_bounds_of(h, el.info.id, el.bounds), paint_cull_clip(&cull, el, span)) {
 			continue
