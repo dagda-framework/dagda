@@ -321,6 +321,7 @@ paint_span :: proc(r: ^sdl.Renderer, y, left, right: f32, color: dagda.Color) {
 // shades smoothly instead of stepping between whole pixels.
 
 CONTOUR_SUBROWS :: 16
+CONTOUR_FRACTION :: 1024
 
 // canvas_outer_rect is every device pixel that b touches at all, where
 // canvas_clip_rect keeps only pixels whose centres lie inside b. Anti-aliased
@@ -411,16 +412,14 @@ Span_Runs :: struct {
 }
 
 @(private = "file")
-span_run_paint :: proc(r: ^sdl.Renderer, run: Span_Run) {
-	sdl.SetRenderDrawColor(r, run.color.r, run.color.g, run.color.b, run.color.a)
-	rect := sdl.FRect{f32(run.x0), run.y0, f32(run.x1 - run.x0), run.y1 - run.y0}
-	sdl.RenderFillRect(r, &rect)
+span_run_paint :: proc(sink: ^Contour_Sink, run: Span_Run) {
+	contour_sink_fill(sink, run.x0, int(run.y0), run.x1, int(run.y1), run.color)
 }
 
 // paint_pixels paints columns [x0, x1) of row y, extending the run that
 // ended on the row above with the same columns and colour if there is one.
 @(private = "file")
-paint_pixels :: proc(r: ^sdl.Renderer, runs: ^Span_Runs, y: f32, x0, x1: int, color: dagda.Color) {
+paint_pixels :: proc(r: ^Contour_Sink, runs: ^Span_Runs, y: f32, x0, x1: int, color: dagda.Color) {
 	if x1 <= x0 || color.a == 0 { return }
 	for &run in runs.runs[:runs.n] {
 		if run.x0 == x0 && run.x1 == x1 && run.y1 == y && run.color == color {
@@ -441,7 +440,7 @@ paint_pixels :: proc(r: ^sdl.Renderer, runs: ^Span_Runs, y: f32, x0, x1: int, co
 // span_runs_end_row paints and drops every run the row just finished did
 // not extend; they cannot continue past a gap.
 @(private = "file")
-span_runs_end_row :: proc(r: ^sdl.Renderer, runs: ^Span_Runs) {
+span_runs_end_row :: proc(r: ^Contour_Sink, runs: ^Span_Runs) {
 	kept := 0
 	for i in 0 ..< runs.n {
 		run := runs.runs[i]
@@ -457,7 +456,7 @@ span_runs_end_row :: proc(r: ^sdl.Renderer, runs: ^Span_Runs) {
 }
 
 @(private = "file")
-span_runs_flush :: proc(r: ^sdl.Renderer, runs: ^Span_Runs) {
+span_runs_flush :: proc(r: ^Contour_Sink, runs: ^Span_Runs) {
 	for run in runs.runs[:runs.n] { span_run_paint(r, run) }
 	runs.n = 0
 }
@@ -466,7 +465,32 @@ span_runs_flush :: proc(r: ^sdl.Renderer, runs: ^Span_Runs) {
 // device row of rows, with a stroke band dx, dy device pixels wide. The
 // inner contour is b inset by the band; with no band it equals the outer
 // contour and the whole shape is fill. Columns outside clip are skipped.
+//
+// The coverage is worked out relative to the whole device pixel at b's
+// top-left corner, so a shape paints the same pixels wherever it lies, and
+// the fills for one shape are kept and replayed while it is drawn again
+// with the same size, fraction, radii, band and colours (contour_cache.odin).
 paint_contour_rows :: proc(r: ^sdl.Renderer, b: sdl.FRect, rx, ry, dx, dy: f32, fill, stroke: dagda.Color, rows: sdl.Rect, corner_style: dagda.Corner_Style = .Circular) {
+	// The offset within the pixel is rounded to 1/CONTOUR_FRACTION px: far
+	// below what coverage can show, and it keeps one fraction for a shape
+	// whose position gains a whole number of pixels (12.3 and 49.3 have
+	// different fractions as f32), so a scrolled shape is still the same shape.
+	ox, oy := math.floor(b.x), math.floor(b.y)
+	fx := math.round((b.x - ox) * CONTOUR_FRACTION) / CONTOUR_FRACTION
+	fy := math.round((b.y - oy) * CONTOUR_FRACTION) / CONTOUR_FRACTION
+	if fx >= 1 { ox, fx = ox + 1, 0 }
+	if fy >= 1 { oy, fy = oy + 1, 0 }
+	local := sdl.FRect{fx, fy, b.w, b.h}
+	origin := [2]int{int(ox), int(oy)}
+	local_rows := sdl.Rect{rows.x - c.int(origin.x), rows.y - c.int(origin.y), rows.w, rows.h}
+	if contour_cache_paint(r, local, rx, ry, dx, dy, fill, stroke, local_rows, origin, corner_style) { return }
+	sink := Contour_Sink{renderer = r, origin = origin}
+	contour_rows_emit(&sink, local, rx, ry, dx, dy, fill, stroke, local_rows, corner_style)
+}
+
+// contour_rows_emit sends the fills of the contour b, in coordinates relative
+// to the sink's origin, to the sink.
+contour_rows_emit :: proc(r: ^Contour_Sink, b: sdl.FRect, rx, ry, dx, dy: f32, fill, stroke: dagda.Color, rows: sdl.Rect, corner_style: dagda.Corner_Style) {
 	ib := sdl.FRect{b.x + dx, b.y + dy, b.w - 2*dx, b.h - 2*dy}
 	irx, iry := max(0, rx-dx), max(0, ry-dy)
 	if dx <= 0 && dy <= 0 { ib, irx, iry = b, rx, ry }
