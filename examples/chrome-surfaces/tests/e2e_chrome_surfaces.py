@@ -326,7 +326,11 @@ def main():
                         notes.append(f"{video}/software 1x unavailable: {err or 'the window is not 1x'}")
                         ok = False
                         break
-                cap, err = capture(app, tmp, f"gpu{scale}-{state}", steps, dict(base, SDL_RENDER_DRIVER=name))
+                # Surface regions are compared exactly. A surface's edge is
+                # blended over the shadows beneath it, which a GPU renderer
+                # otherwise blends itself within one level (docs/shadows.md).
+                cap, err = capture(app, tmp, f"gpu{scale}-{state}", steps,
+                                   dict(base, SDL_RENDER_DRIVER=name, DAGDA_SHADOW_GPU_BLEND="0"))
                 if not cap:
                     notes.append(f"{name} unavailable: {err}")
                     ok = False

@@ -101,14 +101,21 @@ dagda-client "$SOCK" capture 2 --out card.png            # the card alone
 dagda-client "$SOCK" capture 2 --shadow --out lifted.png # the card and its shadow
 ```
 
-## Pixels are the same on every renderer
+## Pixels across renderers
 
 Shadows are rasterized on the CPU in output pixels, like gradients (#264):
 signed-distance coverage of the grown shape, then three horizontal and three
-vertical integer box blurs. The result is cached and blended over the
-backbuffer with exact arithmetic, so the software renderer and the GPU
-renderers (Metal, OpenGL, Direct3D, Vulkan) paint bit-identical shadow pixels
-at 1× and 2×. Two `--snap` runs of the same state are byte-identical.
+vertical integer box blurs. The result is cached, so every renderer starts
+from the same shadow raster.
+
+- The software renderer (`--snap`, `capture`, headless runs) blends it over
+  the backbuffer with exact arithmetic. Two `--snap` runs of the same state
+  are byte-identical.
+- A GPU renderer (Metal, OpenGL, Direct3D, Vulkan) uploads the raster once
+  as a texture and blends it itself. Its blend can differ from the exact one
+  by one level per channel: none on Intel's OpenGL driver, one at some pixels
+  on Mesa's software OpenGL. Set `DAGDA_SHADOW_GPU_BLEND=0` to blend with the
+  exact arithmetic on a GPU renderer too, at the cost below.
 
 ## Cost
 
@@ -125,9 +132,12 @@ at 1× and 2×. Two `--snap` runs of the same state are byte-identical.
   every frame spends about 1 ms per frame on its shadow at 1× and 4 ms at
   2× (`test_shadow_resize_frame_time`; CI asserts it stays under half of
   the frame without the shadow).
-- Every frame a shadow is composited by reading the backbuffer under it
-  back, as translucent gradients are. On a GPU renderer that read-back is a
-  synchronisation point, so the host keeps them few:
+- On a GPU renderer a cached shadow costs one textured draw per frame.
+- The exact blend (the software renderer, or `DAGDA_SHADOW_GPU_BLEND=0`)
+  reads the backbuffer under the shadow back every frame, as translucent
+  gradients do. On a GPU renderer that read-back waits for the GPU to finish
+  everything drawn before it, a millisecond or more per shadow, so the host
+  keeps them few:
   - one read-back per shadow (pixels under an opaque fill are skipped in
     the blend, not split into separate read-backs), blended through exact
     lookup tables and uploaded through one reused streaming texture;
@@ -138,7 +148,7 @@ at 1× and 2×. Two `--snap` runs of the same state are byte-identical.
     on their neighbours still need one each. Consecutive buttons with
     surface shadows share one read-back the same way. A button with a
     pressed offset does not: its face moves and the shadow stays.
-- Many cards (`test_shadow_many_cards_bench`, 2× output 2880 × 1800,
+- Many cards with the read-back blend (`test_shadow_many_cards_bench`, 2× output 2880 × 1800,
   everything cached, median frame): with 30 cards spaced apart, about 8.8
   ms on Metal against 8.4 ms with no shadows; with 30 cards whose shadows
   overlap their neighbours, about 33 ms. See the table in the test's log.

@@ -82,6 +82,10 @@ Shadow_Cache :: struct {
 	paint_time:  time.Duration, // time spent compositing shadows so far, likewise
 	readbacks:   u64,           // backbuffer read-backs so far, likewise
 	gpu_blends:  u64,           // shadows the GPU blended (shadow_composite_gpu), likewise
+	// DAGDA_SHADOW_GPU_BLEND=0 keeps the exact read-back blend on a GPU
+	// renderer too; read on the first shadow.
+	gpu_blend_env_read: bool,
+	gpu_blend_env_off:  bool,
 	// Exact blend tables per source channel value and for alpha (see
 	// Blend_Table), the streaming texture composites upload through, and the
 	// canvas elements whose shadows an earlier batch drew this frame.
@@ -938,7 +942,11 @@ shadow_composite :: proc(h: ^Host, items: []Shadow_Item) -> bool {
 	if len(items) == 0 {
 		return false
 	}
-	if shadow_gpu_blend && host_is_main_target(h) && !renderer_is_software(r) {
+	if !c.gpu_blend_env_read {
+		val, set := damage_env_bool(SHADOW_ENV_GPU_BLEND)
+		c.gpu_blend_env_read, c.gpu_blend_env_off = true, set && !val
+	}
+	if shadow_gpu_blend && !c.gpu_blend_env_off && host_is_main_target(h) && !renderer_is_software(r) {
 		started := time.tick_now()
 		defer c.paint_time += time.tick_since(started)
 		done := true
@@ -1082,6 +1090,8 @@ shadow_composite :: proc(h: ^Host, items: []Shadow_Item) -> bool {
 // Tests turn it off to compare the two.
 @(private = "package")
 shadow_gpu_blend := true
+
+SHADOW_ENV_GPU_BLEND :: "DAGDA_SHADOW_GPU_BLEND"
 
 @(private = "package")
 renderer_is_software :: proc(r: ^sdl.Renderer) -> bool {
