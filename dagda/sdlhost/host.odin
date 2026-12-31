@@ -1251,6 +1251,7 @@ Host :: struct {
 	system_reduced_motion:   bool,
 	needs_redraw:         bool,
 	paint_memo:           Paint_Memo,
+	paint_index:          Paint_Index,
 	present_pace:         Present_Pace,
 	closing:              bool, // set by multi-window close before deferred teardown
 	frame_serial:         u64, // rebuilds so far; tree and capture report it
@@ -2313,6 +2314,13 @@ host_draw_region :: proc(
 	exit_cursor := 0
 	exit_len := len(h.transitions.exiting_order)
 	cull := paint_cull_begin(h, scale_x, scale_y)
+	only := only
+	if only == nil && !pop_entering {
+		// A full repaint visits only what can reach the region (#506).
+		if visits, ok := paint_index_visits(h, &cull, output_clip); ok {
+			only = visits
+		}
+	}
 	visit_n := only != nil ? len(only) : len(h.frame.elements)
 	// Each container's bars paint right after its last element, so later
 	// elements (a modal scrim, a dialog) cover them (#517).
@@ -5091,6 +5099,7 @@ host_destroy_window_resources :: proc(h: ^Host) {
 	delete(h.gradient_stops)
 	delete(h.shadows)
 	delete(h.shadow_index)
+	paint_index_destroy(&h.paint_index)
 	delete(h.line_extents)
 	delete(h.surface_reports)
 	delete(h.chrome_text_notes)
