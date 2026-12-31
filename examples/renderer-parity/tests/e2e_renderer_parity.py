@@ -463,6 +463,9 @@ def main():
         DAGDA_FONT_SYSTEM="0",
         SDL_AUDIODRIVER="dummy",
         DAGDA_DAMAGE_CHECK="1",
+        # Shapes and text are compared over shadows here, so shadows take the
+        # exact blend; e2e_shadows checks the GPU's own blend (docs/shadows.md).
+        DAGDA_SHADOW_GPU_BLEND="0",
     )
     mac = sys.platform == "darwin"
     video, gpu = ("cocoa", "metal") if mac else (os.environ.get("DAGDA_GPU_VIDEO", "offscreen"), "opengl")
