@@ -333,6 +333,12 @@ Paint_Table_Facts :: struct {
 	any_blur:          bool,
 	any_shadow:        bool,
 	max_stroke_width:  f32,
+	// Over every graphic's own or surface shadow (graphic_resolved_shadow):
+	// the largest vertical offset plus spread, and the largest blur, in
+	// canvas units. Together they bound how far a shadow reaches.
+	max_shadow_lift:   f32,
+	max_shadow_blur:   f32,
+	shadow_unbounded:  bool, // a shadow length is not finite
 	// Button styles: the largest pressed offset (either axis, canvas units)
 	// and font size.
 	max_pressed_offset: f32,
@@ -353,8 +359,15 @@ paint_table_facts :: proc(h: ^Host) -> Paint_Table_Facts {
 		if bb, ok := graphic_resolved_backdrop_blur(g); ok && dagda.backdrop_blur_valid(bb) {
 			f.any_blur = true
 		}
-		if dagda.shadow_valid(g.shadow) {
+		if sh, ok := graphic_resolved_shadow(g); ok {
 			f.any_shadow = true
+			lift := abs(sh.offset.y) + max(sh.spread, 0)
+			if !(lift < 1e8) || !(sh.blur < 1e8) {
+				f.shadow_unbounded = true
+			} else {
+				f.max_shadow_lift = max(f.max_shadow_lift, lift)
+				f.max_shadow_blur = max(f.max_shadow_blur, sh.blur)
+			}
 		}
 		if g.stroke.a > 0 && g.stroke_width > f.max_stroke_width && !math.is_inf(g.stroke_width) {
 			f.max_stroke_width = g.stroke_width
@@ -388,7 +401,7 @@ paint_table_facts :: proc(h: ^Host) -> Paint_Table_Facts {
 @(private = "package")
 Paint_Cull :: struct {
 	enabled:      bool, // no rotations or text paths in the frame
-	shapes:       bool, // no graphic shadows or backdrop blur
+	shapes:       bool, // no backdrop blur
 	buttons:      bool, // no backdrop blur
 	sx, sy:       f32,
 	shape_margin: [2]f32, // indexed by el.zoomed
@@ -412,8 +425,21 @@ paint_cull_begin :: proc(h: ^Host, sx, sy: f32) -> (c: Paint_Cull) {
 		return
 	}
 	facts := paint_table_facts(h)
-	c.shapes = !facts.any_blur && !facts.any_shadow
+	if facts.shadow_unbounded {
+		c.enabled = false
+		return
+	}
+	// Graphic shadows are bounded by the table's largest lift and blur and
+	// added to the reach below, so shapes with shadows are culled too.
+	c.shapes = !facts.any_blur
 	c.buttons = !facts.any_blur
+	if facts.any_shadow {
+		for zoomed in 0 ..= 1 {
+			k := frame_canvas_scale(h.frame, zoomed == 1) * sy
+			reach := facts.max_shadow_lift * k + f32(dagda.shadow_margin_px(facts.max_shadow_blur * k)) + 2
+			c.shadow_reach[zoomed] = max(c.shadow_reach[zoomed], reach)
+		}
+	}
 	// One pass over the frame's shadows (button surface shadows add one per
 	// button) instead of a shadow_of lookup per element (#506).
 	for entry in h.frame.shadows {
@@ -480,11 +506,13 @@ paint_cull_clip :: proc(c: ^Paint_Cull, el: dagda.Resolved_Element, output: sdl.
 // - buttons: the label band at the largest button style font, plus the
 //   largest pressed offset;
 // - handles and custom elements: their bounds;
-// - and, for all of them, the farthest any shadow in the frame reaches.
+// - and, for all of them, the farthest any shadow in the frame reaches,
+//   whether in the frame's shadow table or a graphic's own or surface
+//   shadow (bounded by the table's largest lift and blur).
 //
 // Anything else (lines, paths), and every element of a frame with
-// rotations or text paths, takes the full path, as do shapes when a graphic
-// has its own shadow or backdrop blur, and buttons when anything blurs.
+// rotations or text paths, takes the full path, as do shapes and buttons
+// when anything blurs.
 @(private = "package")
 paint_cull_far_outside :: proc(c: ^Paint_Cull, el: dagda.Resolved_Element, b: dagda.Rect, clip: sdl.Rect) -> bool {
 	if clip.w <= 0 || clip.h <= 0 {
